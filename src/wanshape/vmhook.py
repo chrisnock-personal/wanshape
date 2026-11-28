@@ -19,6 +19,7 @@ import json
 import os
 import shlex
 import sys
+import syslog
 import xml.etree.ElementTree as ET
 from dataclasses import asdict
 from pathlib import Path
@@ -29,6 +30,30 @@ from .profiles import Direction, Profile
 CONFIG = Path(os.environ.get("WANSHAPE_VM_CONFIG", "/etc/wanshape/vms.json"))
 HOOK_DIR = Path(os.environ.get("WANSHAPE_LIBVIRT_HOOKS", "/etc/libvirt/hooks")) / "qemu.d"
 HOOK = HOOK_DIR / "wanshape"
+LOG_ERR = syslog.LOG_ERR
+
+
+def log(message: str, level: int = syslog.LOG_INFO) -> None:
+    """Record a hook call where an operator can see it afterwards.
+
+    libvirt waits for hooks and ignores their stderr when they exit 0, so a
+    successful re-apply would otherwise leave no trace in its log. syslog goes
+    to the journal on Fedora; stderr is kept for interactive invocations (the
+    integration test reads it). Neither may fail the VM start.
+    """
+    line = f"wanshape vm-hook: {message}"
+    try:
+        print(line, file=sys.stderr)
+    except Exception:  # noqa: BLE001 - a closed stderr must not fail the VM start
+        pass
+    try:
+        syslog.openlog(ident="wanshape-vm-hook")
+        try:
+            syslog.syslog(level, line)
+        finally:
+            syslog.closelog()
+    except Exception:  # noqa: BLE001 - no syslog socket, no audit trail, still no failure
+        pass
 
 
 def load() -> dict:
