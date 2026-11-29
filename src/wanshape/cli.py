@@ -697,17 +697,18 @@ def _vm_hook(args: argparse.Namespace) -> int:
                     backend.run_result(command)
 
         acts = (operation, sub_operation) in (("started", "begin"), ("release", "end"))
-        if not acts or domain not in vmhook.load():
+        if not acts:
             return 0   # nothing to do: don't wait for the lock at all
+        if domain not in vmhook.load():
+            vmhook.log(f"{domain} {operation} {sub_operation}: not a wanshape VM")
+            return 0
         # Wait at most 30 s for a running wanshape command: never block a VM start.
         with host_lock(timeout=30):
             done = vmhook.run_hook(domain, operation, sub_operation, xml_text, apply_fn,
                                    release_fn)
-        if done != "not a wanshape VM":
-            print(f"wanshape vm-hook: {domain} {operation} {sub_operation}: {done}",
-                  file=sys.stderr)
+        vmhook.log(f"{domain} {operation} {sub_operation}: {done}")
     except Exception as exc:  # noqa: BLE001 - a hook must never fail the VM start
-        print(f"wanshape vm-hook: {domain} {operation} {sub_operation}: {exc}", file=sys.stderr)
+        vmhook.log(f"{domain} {operation} {sub_operation}: {exc}", vmhook.LOG_ERR)
     return 0
 
 

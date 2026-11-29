@@ -8,8 +8,11 @@
 
 The hook re-applies the persisted setting when libvirt starts a VM. It reads the
 new tap from the domain XML passed on stdin (never `virsh`, which can deadlock
-from inside a hook), logs to stderr, and must always exit 0 so it can't fail a
-VM start.
+from inside a hook), and must always exit 0 so it can't fail a VM start. Every
+`started begin` and `release end` call is logged with the `wanshape-vm-hook`
+identifier to syslog (visible in the journal) as well as stderr: libvirt
+ignores a hook's stderr when it exits 0, so the journal is where the evidence
+of a successful re-apply is kept.
 
 ## Prerequisites
 
@@ -43,11 +46,12 @@ VM start.
       on the round trip, within jitter and measurement noise).
 - [ ] Confirm the hook neither blocked nor failed the start: `virsh start`
       returned promptly, `virsh domstate <domain>` is `running`, and the guest
-      answers. Inspect libvirt's log (`journalctl -u virtqemud` or
-      `/var/log/libvirt/libvirtd.log`) for the
-      `wanshape vm-hook <domain> started begin: re-applied to <tap>` line and
-      for any wanshape error. A non-persisted VM should log "not a wanshape
-      VM" and still start.
+      answers. Inspect the journal for the hook's own entries
+      (`journalctl -t wanshape-vm-hook`, or `journalctl -u virtqemud` for
+      libvirt's) and look for
+      `wanshape vm-hook <domain> started begin: re-applied to <tap>` and for
+      any error-level wanshape line. A non-persisted VM should log "not a
+      wanshape VM" and still start.
 - [ ] Clean up: `sudo wanshape clear-vm <domain>` (forgets the persisted entry
       and removes the shaping) and, if no other VM uses it,
       `sudo wanshape uninstall-vm-hook`. Confirm `wanshape status` no longer
@@ -65,14 +69,15 @@ Attach all of it to #3 so the issue can be closed with proof:
   restart, naming the old and new tap.
 - `wanshape status` before and after, showing shaping on the new tap.
 - RTT before and after with the profile's one-way delay noted for comparison.
-- The libvirt log snippet with the hook's re-apply line, plus the `virsh start`
-  command and its exit status/elapsed time.
+- `journalctl -t wanshape-vm-hook` showing the hook's re-apply line, plus the
+  `virsh start` command and its exit status/elapsed time.
 - Output of the cleanup commands and a final `wanshape status`.
 
 ## What is already covered
 
 `tests/test_vmhook.py` unit-tests the XML tap lookup, the persisted profile
-round trip and hook dispatch. `tests/integration/vm_mode.sh` exercises the
-installed hook against a real KVM guest, but its `virsh` is a stand-in and its
+round trip, hook dispatch, syslog logging and that hook failures still exit 0.
+`tests/integration/vm_mode.sh` exercises the installed hook against a real KVM
+guest, but its `virsh` is a stand-in and its
 "restart" creates a simulated tap: **there is no real libvirt hook invocation
 or real libvirt restart in CI.** That is the gap this checklist closes.
