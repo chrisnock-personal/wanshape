@@ -42,6 +42,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Sequence
 
+from . import privilege
 from .errors import (
     CommandError,
     ConflictError,
@@ -160,24 +161,23 @@ class HostBackend:
     """Run ip/tc in the host's own network namespace."""
 
     def command(self, args: Sequence[str]) -> list[str]:
-        return list(args)
+        return privilege.command(args)
 
     def run_result(self, args: Sequence[str]) -> subprocess.CompletedProcess:
-        return subprocess.run(list(args), text=True, capture_output=True)
+        return subprocess.run(self.command(args), text=True, capture_output=True)
 
     def run(self, args: Sequence[str]) -> str:
         result = self.run_result(args)
         if result.returncode != 0:
-            raise CommandError(list(args), result.returncode, result.stdout + result.stderr)
+            raise CommandError(self.command(args), result.returncode,
+                               result.stdout + result.stderr)
         return result.stdout
 
 
 def require_root() -> None:
-    if os.geteuid() != 0:
-        raise PrerequisiteError(
-            "host mode changes a host interface and needs root: run it with sudo "
-            "(add --dry-run to see the commands without root)"
-        )
+    privilege.require_root(
+        "host and VM mode change a host interface (--dry-run needs no root)"
+    )
 
 
 # --------------------------------------------------------------- live state

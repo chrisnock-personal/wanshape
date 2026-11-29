@@ -5,6 +5,7 @@ from __future__ import annotations
 import subprocess
 from typing import Sequence
 
+from . import privilege
 from .errors import CommandError, PrerequisiteError, WanshapeError
 from .target import Target
 
@@ -24,7 +25,10 @@ class NsenterBackend:
         return ["nsenter", "-n", "-t", str(self.target.pid), "--"]
 
     def command(self, args: Sequence[str]) -> list[str]:
-        return self.prefix + list(args)
+        # A rootful container's namespace can only be entered as root; a
+        # rootless one is owned by this user and needs no privilege at all.
+        prefix = self.prefix if self.target.rootless else privilege.nsenter_prefix(self.prefix)
+        return prefix + list(args)
 
     def run_result(self, args: Sequence[str]) -> subprocess.CompletedProcess:
         return subprocess.run(
@@ -51,9 +55,10 @@ def get_backend(target: Target, requested: str = "auto") -> Backend:
         )
     if requested not in ("auto", "nsenter"):
         raise WanshapeError(f"unknown backend {requested!r}")
-    if not target.rootless and not _is_root():
+    if not target.rootless and not (_is_root() or privilege.enabled()):
         raise PrerequisiteError(
-            "target is rootful: run wanshape as root or use --backend sidecar (phase 2)"
+            "target is rootful: run wanshape as root, add --sudo, or use "
+            "--backend sidecar (phase 2)"
         )
     return NsenterBackend(target)
 

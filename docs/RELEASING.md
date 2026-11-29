@@ -68,5 +68,12 @@ The workflow already declares `environment: pypi` and `permissions: id-token: wr
 
 ## Not included
 
-- The optional RPM spec (Fedora, system-wide install) suggested in issue #14 is not written.
-- A `--sudo` mode is not implemented. Host and VM modes still need root; the documented approach is `sudo "$(command -v wanshape)" ...`, because `sudo` resets `PATH`.
+- The optional RPM spec (Fedora, system-wide install) suggested in issue #14 is not written: pipx plus `--sudo` covers the need without a system-wide Python package, and the hook's root-side path is already handled by `install-vm-hook`.
+- `--sudo` **is** implemented: it wraps only the `ip`/`tc` commands, so the README documents both `sudo "$(command -v wanshape)" ...` and `wanshape --sudo ...` for host and VM modes. It does not make PyPI publishing possible without the owner's pending publisher and tag.
+
+## Checked locally (2026-11-28)
+
+- `python -m build` built the sdist and wheel; `python -m twine check dist/*` passed for both.
+- `PYTHONPATH=src python -m pytest -q tests`: 166 passed, 14 subtests passed.
+- `ruff check src tests bin/wanshape`: passed.
+- Not checked: the actual upload, PyPI pending-publisher setup, a `pipx install wanshape` from the index, or a tag push.
