@@ -11,7 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import timer, vmhook
+from . import privilege, timer, vmhook
 from .backends import get_backend
 from .errors import WanshapeError
 from .host import (
@@ -45,6 +45,11 @@ def _parser() -> argparse.ArgumentParser:
         prog="wanshape",
         description="Apply netem/tc WAN impairments to one container, one service's "
         "ports (host mode) or one libvirt VM",
+    )
+    parser.add_argument(
+        "--sudo", action="store_true",
+        help="run only the ip/tc commands through sudo, leaving this process, "
+        "its config and its timers as the invoking user",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -132,6 +137,13 @@ def _parser() -> argparse.ArgumentParser:
     clear.add_argument("--dry-run", action="store_true")
     clear.add_argument("--only-netns", type=int, help=argparse.SUPPRESS)   # used by timers
     clear.add_argument("--only-pid", type=int, help=argparse.SUPPRESS)     # used by timers
+    # Accept --sudo on either side of the subcommand. SUPPRESS keeps an earlier
+    # `--sudo` from being overwritten by the subparser's default.
+    for command_parser in dict.fromkeys(sub.choices.values()):
+        command_parser.add_argument(
+            "--sudo", action="store_true", default=argparse.SUPPRESS,
+            help="run only ip/tc through sudo (also accepted before the command)",
+        )
     return parser
 
 
@@ -175,6 +187,9 @@ def _add_profile_args(parser: argparse.ArgumentParser) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if args.sudo:
+        privilege.check_available()
+    privilege.enable(args.sudo)
     try:
         handler = {"apply-host": _apply_host, "clear-host": _clear_host,
                    "clear-vm": _clear_host, "apply-vm": _apply_vm, "vm-hook": _vm_hook,
@@ -191,6 +206,8 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("wanshape: interrupted", file=sys.stderr)
         return 130
+    finally:
+        privilege.enable(False)
 
 
 class _Commands:
@@ -215,7 +232,8 @@ class _Commands:
                 status = "available (autoload on use)" if result.returncode == 0 else "NOT FOUND"
             print(f"{module}: {status}")
         print("root: " + ("yes" if os.geteuid() == 0 else
-                          "no (fine for rootless containers; apply-host and apply-vm need sudo)"))
+                          "no (fine for rootless containers; apply-host and apply-vm "
+                          "need sudo or --sudo)"))
         return 0
 
     @staticmethod
@@ -461,7 +479,8 @@ def _apply_container(prep, args: argparse.Namespace, profile: Profile,
                 # namespace and the shaping; only an owner's PID tells restarts apart.
                 guard += ["--only-pid", str(target.pid)]
             timer.schedule(unit, seconds, ["clear", target.id, "--runtime", target.runtime,
-                                           "--iface", target.iface, *guard])
+                                           "--iface", target.iface, *guard,
+                                           *(["--sudo"] if privilege.enabled() else [])])
         else:
             timer.cancel(unit)
     except WanshapeError as exc:
@@ -628,6 +647,8 @@ def _plan_and_run_host(args, profile, seconds, backend, iface, looked_up) -> int
 
 
 def _apply_vm(args: argparse.Namespace) -> int:
+    if args.persist:
+        privilege.require_direct_root("--persist records the VM", vmhook.CONFIG)
     seconds = _duration(args)
     profile = _profile_from_args(args)
     names = _names(args.domain)
@@ -713,6 +734,7 @@ def _vm_hook(args: argparse.Namespace) -> int:
 
 
 def _install_vm_hook(_args: argparse.Namespace) -> int:
+    privilege.require_direct_root("installing the libvirt hook", vmhook.HOOK)
     require_root()
     path = vmhook.install()
     print(f"installed {path}")
@@ -722,6 +744,7 @@ def _install_vm_hook(_args: argparse.Namespace) -> int:
 
 
 def _uninstall_vm_hook(_args: argparse.Namespace) -> int:
+    privilege.require_direct_root("removing the libvirt hook", vmhook.HOOK)
     require_root()
     print(f"removed {vmhook.HOOK}" if vmhook.uninstall() else "the hook wasn't installed")
     return 0
@@ -734,6 +757,7 @@ def _duration(args: argparse.Namespace) -> int | None:
     seconds = timer.parse_duration(args.duration)
     if not args.dry_run:
         timer.check_available()
+        privilege.check_noninteractive()
     return seconds
 
 
@@ -741,7 +765,8 @@ def _host_timer(kind: str, name: str, seconds: int | None) -> None:
     unit = timer.unit_name(kind, name)
     timer.cancel_legacy(kind, name)
     if seconds:
-        timer.schedule(unit, seconds, ["clear-host", name])
+        timer.schedule(unit, seconds, ["clear-host", name,
+                                       *(["--sudo"] if privilege.enabled() else [])])
         print(f"{name}: {timer.remaining(timer.until(seconds))}")
     else:
         timer.cancel(unit)
@@ -756,6 +781,11 @@ def _clear_host(args: argparse.Namespace) -> int:
         # (virsh is asked here, before the lock; see _apply_vm.)
         known = {s.name for s in inspect_host(HostBackend()).slots.values()} | set(vmhook.load())
         names = [n if n in known else canonical_name(n, args.connect) for n in names]
+    if os.geteuid() != 0:
+        persisted = set(vmhook.load())
+        affected = set(names) if names else persisted
+        if persisted & affected:
+            privilege.require_direct_root("forgetting a persisted VM", vmhook.CONFIG)
     with host_lock() if not args.dry_run else contextlib.nullcontext():
         return _clear_host_locked(args, names)
 
