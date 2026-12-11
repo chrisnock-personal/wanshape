@@ -22,14 +22,14 @@ The workflow already declares `environment: pypi` and `permissions: id-token: wr
 
 ## Before tagging
 
-- [ ] The version in `pyproject.toml` matches the intended tag (`0.4.0` → `v0.4.0`). The workflow checks this and fails if they differ.
+- [ ] The version in `pyproject.toml` matches the intended tag (`0.5.0` → `v0.5.0`). The workflow checks this and fails if they differ.
 - [ ] The README is accurate: it still uses the git URL, which stays until a PyPI install is verified. There is no `CHANGELOG` file yet; if one is added, update it.
 - [ ] If `build` and `twine` are available, build locally and check the distribution: `python -m build`, then `twine check dist/*`.
 - [ ] Unit tests: `PYTHONPATH=src python -m unittest discover -s tests` (155 passing on 2026-11-26).
 - [ ] Optional: install the built wheel in a throwaway environment and run `wanshape doctor`:
 
   ```sh
-  pipx install --suffix=-test ./dist/wanshape-0.4.0-py3-none-any.whl
+  pipx install --suffix=-test ./dist/wanshape-0.5.0-py3-none-any.whl
   wanshape-test doctor
   pipx uninstall wanshape-test
   ```
@@ -40,8 +40,8 @@ The workflow already declares `environment: pypi` and `permissions: id-token: wr
 - [ ] Tag and push the tag:
 
   ```sh
-  git tag v0.4.0
-  git push origin v0.4.0
+  git tag v0.5.0
+  git push origin v0.5.0
   ```
 
 - [ ] Watch the Actions **Release** workflow: `build` (version/tag check, build, unit tests, upload `dist`), then `publish` (`pypa/gh-action-pypi-publish`).
