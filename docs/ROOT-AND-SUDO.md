@@ -16,8 +16,14 @@ wanshape apply-vm freepbx --profile 3g --sudo     # either side of the command
 `--sudo` keeps wanshape itself as you: your profiles, state, timers and
 container/libvirt lookups stay in your environment, and `--dry-run` prints the
 `sudo -- tc …` lines it would run. A rootless container apply needs no sudo at
-all; for a rootful one, `--sudo` also wraps `nsenter`, but the runtime lookup
-may still need root.
+all. For a rootful one, `--sudo` also wraps `nsenter` and reads the container's
+namespace (`/proc/PID/ns/net`, root-only for a root process) with
+`sudo -- stat`. The runtime lookup itself still runs as you: rootful Docker
+works if you can run `docker inspect` (the `docker` group), but rootful Podman
+containers aren't visible to your own `podman`, so shape those with full sudo.
+
+Without `--sudo` or root, a rootful container is reported as "can't check it:
+… add --sudo", not as gone, and `status --prune` keeps its entry.
 
 Three operations write root-owned files, so they still need the executable
 under full sudo rather than `--sudo`: `install-vm-hook`, `uninstall-vm-hook`,
