@@ -70,8 +70,8 @@ Every command takes several targets (`wanshape apply web api worker --profile 3g
 
 ## Limitations
 
-- A rootful container (Docker, or rootful Podman) needs root (`sudo`).
-- Shaping is lost when a container or VM restarts (its namespace or tap goes away). `status` marks it stale; `wanshape reapply` restores it once, and `--persist` brings it back automatically ([containers](docs/CONTAINERS.md#keeping-shaping-across-restarts---persist-and-follow), [VMs](docs/VM-MODE.md)).
+- A rootful container needs root: rootful Docker works with `--sudo` if you can run `docker` yourself; rootful Podman needs full `sudo` ([root and sudo](docs/ROOT-AND-SUDO.md)).
+- Shaping is lost when a container or VM restarts (its namespace or tap goes away). `status` marks it stale; `wanshape reapply` restores it once, and `--persist` brings it back automatically ([containers](docs/CONTAINERS.md#keeping-shaping-across-restarts---persist-and-follow), [VMs](docs/VM-MODE.md)). The VM hook runs as root, so it installs only from a copy of wanshape that only root can change, not from pipx.
 - Host mode matches by port: a port the container uses but doesn't declare isn't shaped, and loopback traffic never is.
 - User-mode (passt) VMs have no host device: only their forwarded ports can be shaped, through host mode ([details](docs/VM-MODE.md#user-mode-vms-passt-and-qemusession)).
 

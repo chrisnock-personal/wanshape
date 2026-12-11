@@ -28,7 +28,9 @@ of a successful re-apply is kept.
 
 ## Checklist
 
-- [ ] Install the hook once: `sudo wanshape install-vm-hook`. Confirm it is
+- [ ] Install the hook once from a root-owned install (a pipx or home
+      install is refused since #43; see [VM mode](VM-MODE.md)):
+      `sudo /opt/wanshape/bin/wanshape install-vm-hook`. Confirm it is
       executable: `ls -l /etc/libvirt/hooks/qemu.d/wanshape` (`-rwxr-xr-x`).
       Restart `virtqemud` (or `libvirtd` on older hosts) if libvirt hasn't
       picked up a newly created hooks directory.
