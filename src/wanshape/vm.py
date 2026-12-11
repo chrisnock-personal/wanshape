@@ -10,13 +10,16 @@ host-mode engine handles with `device="macvtap"`.
 
 Not supported:
 - `user` / passt (typical for qemu:///session): there is no host device; the
-  VM's traffic leaves from host sockets, so `apply-host --ports` is the answer.
+  VM's traffic leaves from host sockets. The refusal says which host ports its
+  `<portForward>` entries open and gives the `apply-host --ports` command for
+  them. Ports that libvirt doesn't list are never guessed.
 """
 
 from __future__ import annotations
 
 import json
 import subprocess
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from typing import Callable, Sequence
 
@@ -25,6 +28,7 @@ from .errors import PrerequisiteError, UnsupportedTarget, WanshapeError
 DEFAULT_URI = "qemu:///system"
 TAP_TYPES = ("network", "bridge", "ethernet")
 MACVTAP_TYPES = ("direct",)
+USER_TYPES = ("user",)
 
 
 def device_kind(iface_type: str) -> str:
@@ -38,6 +42,80 @@ class VmInterface:
     source: str
     model: str
     mac: str
+
+
+@dataclass
+class HostForward:
+    """A host port range libvirt forwards into a user-mode interface."""
+    proto: str   # "tcp" or "udp"
+    ports: str   # host ports as apply-host --ports takes them: "2222" or "5060-5062"
+    guest: str   # the guest port the range goes to ("to" in libvirt), or ""
+
+
+@dataclass
+class UserNetwork:
+    passt: bool                  # the interface uses the passt backend
+    forwards: list[HostForward]  # empty when the VM forwards no ports
+
+
+def parse_user_network(xml_text: str, mac: str) -> UserNetwork | None:
+    """The user-mode interface with this MAC from `virsh dumpxml`; None if the XML doesn't parse.
+
+    Only the interface's own <portForward> ranges are read. The VM's outbound
+    traffic uses ephemeral ports, which the XML doesn't name, so it isn't guessed.
+    """
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        return None
+    interfaces = [el for el in root.iter("interface") if el.get("type") in USER_TYPES]
+
+    def mac_of(el: ET.Element) -> str:
+        node = el.find("mac")
+        return (node.get("address") or "").lower() if node is not None else ""
+
+    matches = [el for el in interfaces if mac_of(el) == mac.lower()] or interfaces[:1]
+    if not matches:
+        return UserNetwork(passt=False, forwards=[])
+    el = matches[0]
+    backend = el.find("backend")
+    forwards: list[HostForward] = []
+    for forward in el.findall("portForward"):
+        for rng in forward.findall("range"):
+            start = rng.get("start") or ""
+            end = rng.get("end") or start
+            if not (start.isdigit() and end.isdigit()):
+                continue
+            ports = start if start == end else f"{start}-{end}"
+            forwards.append(HostForward(forward.get("proto") or "", ports, rng.get("to") or ""))
+    return UserNetwork(passt=backend is not None and backend.get("type") == "passt",
+                       forwards=forwards)
+
+
+def user_refusal(domain: str, iface: VmInterface, network: UserNetwork | None,
+                 uri: str = DEFAULT_URI) -> str:
+    """Why apply-vm can't shape a user-mode interface, and the host-mode command to use."""
+    head = (f"VM {domain!r} uses user-mode networking ({iface.mac}), which has no host "
+            "device, so apply-vm can't shape it.")
+    if network is None:
+        return (head + f"\nwanshape couldn't read the VM's XML, so it doesn't know which host "
+                f"ports carry its traffic and won't guess. Check its <portForward> entries with "
+                f"`virsh -c {uri} dumpxml {domain}`, then run `wanshape apply-host --ports "
+                f"PORTS {domain}` with the host ports they list.")
+    if network.forwards:
+        ports = ",".join(sorted({f.ports for f in network.forwards},
+                                key=lambda p: int(p.split("-")[0])))
+        listed = ", ".join(f"{f.proto} {f.ports}" for f in network.forwards)
+        return (head + f"\nIts portForward entries forward these host ports to it: {listed}.\n"
+                f"Shape them in host mode instead: wanshape apply-host --ports {ports} {domain}\n"
+                "(the name is only a label here; add --iface NAME if the forwards arrive on "
+                "another host interface)")
+    return (head + "\nIt forwards no host ports, so wanshape doesn't know which host ports "
+            "carry its traffic and won't guess.\n"
+            f"Add a portForward to it (`virsh -c {uri} edit {domain}`), then run "
+            f"`wanshape apply-host --ports PORTS {domain}`.\n"
+            f"To shape its traffic to one server instead: wanshape apply-host --peer ADDRESS "
+            f"{domain}")
 
 
 def parse_domiflist(text: str) -> list[VmInterface]:
@@ -62,7 +140,9 @@ def _virsh(uri: str, *args: str) -> str:
 
 
 def choose_interface(domain: str, interfaces: Sequence[VmInterface],
-                     mac: str | None = None) -> VmInterface:
+                     mac: str | None = None,
+                     network: Callable[[VmInterface], UserNetwork | None] | None = None,
+                     uri: str = DEFAULT_URI) -> VmInterface:
     if mac:
         matches = [i for i in interfaces if i.mac.lower() == mac.lower()]
         if not matches:
@@ -80,6 +160,9 @@ def choose_interface(domain: str, interfaces: Sequence[VmInterface],
             f"VM {domain!r} has {len(interfaces)} interfaces; pick one with --mac: "
             + ", ".join(f"{i.mac} ({i.type} {i.source})" for i in interfaces)
         )
+    if chosen.type in USER_TYPES:
+        details = network(chosen) if network else None
+        raise UnsupportedTarget(user_refusal(domain, chosen, details, uri))
     if chosen.type not in TAP_TYPES + MACVTAP_TYPES:
         raise UnsupportedTarget(
             f"VM {domain!r} uses a {chosen.type!r} interface with no host-side device; "
@@ -127,6 +210,16 @@ def canonical_name(domain: str, uri: str = DEFAULT_URI,
 def resolve_vm(domain: str, uri: str = DEFAULT_URI, mac: str | None = None,
                virsh: Callable[..., str] | None = None) -> VmInterface:
     virsh = virsh or _virsh
-    chosen = choose_interface(domain, parse_domiflist(virsh(uri, "domiflist", domain)), mac)
+
+    def user_network(iface: VmInterface) -> UserNetwork | None:
+        # Read only when the interface is user-mode: the refusal needs its forwards.
+        try:
+            xml_text = virsh(uri, "dumpxml", domain)
+        except WanshapeError:
+            return None
+        return parse_user_network(xml_text, iface.mac)
+
+    chosen = choose_interface(domain, parse_domiflist(virsh(uri, "domiflist", domain)), mac,
+                              network=user_network, uri=uri)
     check_tap_mac(chosen.device, chosen.mac)
     return chosen
