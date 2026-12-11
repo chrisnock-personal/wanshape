@@ -8,7 +8,8 @@ import re
 import subprocess
 from dataclasses import dataclass
 
-from .errors import UnsupportedTarget, WanshapeError
+from . import privilege
+from .errors import NamespaceAccessError, UnsupportedTarget, WanshapeError
 
 _DEV = re.compile(r"\bdev\s+(\S+)")
 
@@ -36,7 +37,7 @@ class Target:
     def verify(self) -> None:
         """Re-check the netns inode immediately before mutating it (TOCTOU guard)."""
         try:
-            current = os.stat(f"/proc/{self.pid}/ns/net").st_ino
+            current = ns_inode(self.pid)
         except OSError as exc:
             raise WanshapeError(f"container {self.name} disappeared: {exc}") from exc
         if current != self.netns_inode:
@@ -44,6 +45,38 @@ class Target:
                 f"container {self.name} was recreated while shaping "
                 f"(netns inode {self.netns_inode} -> {current}); refusing to touch it"
             )
+
+
+def ns_inode(pid: int, kind: str = "net") -> int:
+    """Inode of /proc/PID/ns/KIND. A root-owned process's ns links are EACCES to a
+    normal user, so under --sudo they are read through sudo (#42).
+
+    Raises NamespaceAccessError when the process exists but can't be read, and
+    OSError (e.g. FileNotFoundError) when it is gone.
+    """
+    path = f"/proc/{pid}/ns/{kind}"
+    try:
+        return os.stat(path).st_ino
+    except PermissionError as exc:
+        if not privilege.enabled() or os.geteuid() == 0:
+            raise NamespaceAccessError(
+                f"PID {pid} belongs to root (a rootful container): its namespaces "
+                "can't be read as this user; add --sudo, or run wanshape with sudo"
+            ) from exc
+    try:
+        result = subprocess.run(["sudo", "--", "stat", "-L", "-c", "%i", path],
+                                text=True, capture_output=True)
+    except OSError as exc:
+        raise NamespaceAccessError(f"cannot run sudo to read {path}: {exc}") from exc
+    if result.returncode != 0:
+        if not os.path.exists(f"/proc/{pid}"):
+            raise FileNotFoundError(path)
+        raise NamespaceAccessError(
+            f"cannot read {path} through sudo: {result.stderr.strip() or result.returncode}")
+    try:
+        return int(result.stdout.strip())
+    except ValueError as exc:
+        raise NamespaceAccessError(f"unexpected output reading {path}: {result.stdout!r}") from exc
 
 
 def resolve(name: str, runtime: str | None = None, iface: str | None = None) -> Target:
@@ -97,8 +130,8 @@ def _build_target(runtime: str, obj: dict, name: str, iface: str | None) -> Targ
         )
     pid = int(state["Pid"])
     try:
-        netns_inode = os.stat(f"/proc/{pid}/ns/net").st_ino
-        userns_inode = os.stat(f"/proc/{pid}/ns/user").st_ino
+        netns_inode = ns_inode(pid)
+        userns_inode = ns_inode(pid, "user")
         owner_uid = os.stat(f"/proc/{pid}").st_uid
     except OSError as exc:
         raise WanshapeError(f"cannot inspect namespaces of PID {pid}: {exc}") from exc
@@ -174,9 +207,9 @@ def netns_members(target: Target) -> list[str]:
         if not pid.isdigit() or pid == "0":
             continue
         try:
-            if os.stat(f"/proc/{pid}/ns/net").st_ino == target.netns_inode:
+            if ns_inode(int(pid)) == target.netns_inode:
                 members.append(name.lstrip("/"))
-        except OSError:
+        except (OSError, NamespaceAccessError):
             continue
     return sorted(members)
 
