@@ -12,7 +12,7 @@ Three modes:
 | `apply-host` | **host-network containers**, or any set of local ports | `flower` filters on a host interface pick out the target's ports and send only those packets through netem | root (`sudo`) |
 | `apply-vm` | **libvirt VMs** on a `network`, `bridge` or `direct` (macvtap) interface | all traffic on the VM's host-side tap or macvtap device goes through netem | root (`sudo`) |
 
-Status: early but working (v0.4.0). Container and host modes are tested end to end on Fedora, WSL2 and GitHub's Ubuntu runners, with rootless Podman and rootful Docker, and host mode has been used on live SIP calls through FreePBX. VM mode is tested on libvirt VMs under WSL2. Details: [docs/SPIKE-RESULTS.md](docs/SPIKE-RESULTS.md).
+Status: early but working (v0.5.0). Container and host modes are tested end to end on Fedora, WSL2 and GitHub's Ubuntu runners, with rootless Podman and rootful Docker, and host mode has been used on live SIP calls through FreePBX. VM mode is tested on libvirt VMs under WSL2. Details: [docs/SPIKE-RESULTS.md](docs/SPIKE-RESULTS.md).
 
 ## Requirements
 
