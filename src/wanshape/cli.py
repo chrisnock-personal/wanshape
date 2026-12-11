@@ -18,7 +18,7 @@ from pathlib import Path
 from . import persist, privilege, reapply, timer, vmhook
 from . import status as status_view
 from .backends import get_backend
-from .errors import NamespaceAccessError, UnsupportedTarget, WanshapeError
+from .errors import NamespaceAccessError, PrerequisiteError, UnsupportedTarget, WanshapeError
 from .host import (
     HostBackend,
     build_host_apply,
@@ -117,8 +117,13 @@ def _parser() -> argparse.ArgumentParser:
 
     hook = sub.add_parser("vm-hook", help=argparse.SUPPRESS)
     hook.add_argument("hook_args", nargs="*")
-    sub.add_parser("install-vm-hook",
-                   help="install the libvirt hook that re-applies --persist VM shaping; root")
+    install_hook = sub.add_parser(
+        "install-vm-hook",
+        help="install the libvirt hook that re-applies --persist VM shaping; root")
+    install_hook.add_argument(
+        "--allow-user-writable", action="store_true",
+        help="install it even though this wanshape can be changed without root (unsafe: "
+        "whoever can change it gets root at the next VM start)")
     sub.add_parser("uninstall-vm-hook", help="remove that libvirt hook; root")
 
     clear_host = sub.add_parser("clear-host", aliases=["clear-vm"],
@@ -1284,6 +1289,11 @@ def _vm_hook(args: argparse.Namespace) -> int:
         if domain not in vmhook.load():
             vmhook.log(f"{domain} {operation} {sub_operation}: not a wanshape VM")
             return 0
+        unsafe = vmhook.writable_without_root()
+        if unsafe:
+            vmhook.log(f"WARNING: running as root from code that can be changed without root "
+                       f"({unsafe[0]}); reinstall wanshape root-owned and run "
+                       "install-vm-hook again (#43)", vmhook.LOG_WARNING)
         # Wait at most 30 s for a running wanshape command: never block a VM start.
         with host_lock(timeout=30):
             done = vmhook.run_hook(domain, operation, sub_operation, xml_text, apply_fn,
@@ -1294,9 +1304,29 @@ def _vm_hook(args: argparse.Namespace) -> int:
     return 0
 
 
-def _install_vm_hook(_args: argparse.Namespace) -> int:
+_HOOK_UNSAFE = ("the libvirt hook runs this wanshape as root on every VM start, but these "
+                "can be changed without root:")
+
+
+def _install_vm_hook(args: argparse.Namespace) -> int:
     privilege.require_direct_root("installing the libvirt hook", vmhook.HOOK)
     require_root()
+    unsafe = vmhook.writable_without_root()
+    if unsafe:
+        listed = "".join(f"\n  {item}" for item in unsafe[:5])
+        if len(unsafe) > 5:
+            listed += f"\n  ...and {len(unsafe) - 5} more"
+        if not args.allow_user_writable:
+            raise PrerequisiteError(
+                f"{_HOOK_UNSAFE}{listed}\nanyone who can write them would get root. Install "
+                "wanshape where only root can write, e.g.\n"
+                "  sudo python3 -m venv /opt/wanshape\n"
+                "  sudo /opt/wanshape/bin/pip install "
+                "git+https://github.com/chrisnock-personal/wanshape\n"
+                "  sudo /opt/wanshape/bin/wanshape install-vm-hook\n"
+                "or pass --allow-user-writable to install it anyway (see docs/VM-MODE.md)")
+        print(f"WARNING: {_HOOK_UNSAFE}{listed}\nanyone who can write them gets root at the "
+              "next VM start (installed anyway: --allow-user-writable)", file=sys.stderr)
     path = vmhook.install()
     print(f"installed {path}")
     print("libvirt reads its hooks when it starts: restart it once, e.g. "

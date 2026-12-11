@@ -32,4 +32,22 @@ and `apply-vm --persist` (or `clear-vm` of a persisted VM) when
 needs passwordless sudo, because its clear timer runs unattended; wanshape
 checks that before changing anything.
 
+Root that outlives the command runs code from wherever wanshape is installed,
+so it matters who can write there (#43):
+
+- **The libvirt hook** runs wanshape as root on every VM start, unattended. A
+  pipx install or a git checkout in your home can be changed by you, or by
+  anything running as you, without a password, which would turn into root at
+  the next VM start. `install-vm-hook` therefore refuses unless the package,
+  the Python interpreter and every directory above them are owned by root and
+  not group- or world-writable. Use a root-owned copy for the hook, e.g. a venv
+  under `/opt/wanshape` created and filled with `sudo`, or pass
+  `--allow-user-writable` to accept the risk on a test machine.
+- **A `--duration` timer under full sudo** is a root systemd timer that runs the
+  same interpreter and package once, when it fires. It is no new privilege (you
+  just ran that code as root yourself), but the code can change in between, so
+  on a shared machine use the same root-owned copy for timed runs as well.
+  With `--sudo` the timer is your own user timer: wanshape runs as you, and
+  only its ip/tc commands go through sudo.
+
 A sidecar-container backend for docker-group users without sudo was designed but isn't planned: with root, wanshape already shapes rootful containers directly.
