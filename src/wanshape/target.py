@@ -26,6 +26,7 @@ class Target:
     iface: str
     owner_uid: int
     pod: str = ""   # Podman pod ID; members share the infra container's namespace
+    image: str = ""  # image ID, to recognise the same container after a recreate
 
     @property
     def owns_netns(self) -> bool:
@@ -113,6 +114,7 @@ def _build_target(runtime: str, obj: dict, name: str, iface: str | None) -> Targ
         userns_inode=userns_inode,
         network_mode=mode,
         pod=str(obj.get("Pod") or ""),
+        image=str(obj.get("Image") or ""),
         iface=iface or "",
         owner_uid=owner_uid,
     )

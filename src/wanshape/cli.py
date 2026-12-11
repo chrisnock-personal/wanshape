@@ -14,10 +14,10 @@ import sys
 import time
 from pathlib import Path
 
-from . import privilege, timer, vmhook
+from . import persist, privilege, timer, vmhook
 from . import status as status_view
 from .backends import get_backend
-from .errors import WanshapeError
+from .errors import UnsupportedTarget, WanshapeError
 from .host import (
     HostBackend,
     build_host_apply,
@@ -68,6 +68,9 @@ def _parser() -> argparse.ArgumentParser:
     _add_profile_args(apply_cmd)
     apply_cmd.add_argument("--runtime", choices=("podman", "docker"))
     apply_cmd.add_argument("--iface", help="override the resolved interface")
+    apply_cmd.add_argument("--persist", action="store_true",
+                           help="remember these settings and re-apply them when the "
+                           "container restarts (see `wanshape follow`)")
     apply_cmd.add_argument("--backend", choices=("auto", "nsenter", "sidecar"), default="auto")
     apply_cmd.add_argument("--force", action="store_true", help="replace foreign qdisc/filters")
     apply_cmd.add_argument("--allow-partial", action="store_true",
@@ -140,6 +143,20 @@ def _parser() -> argparse.ArgumentParser:
                         help="--watch refresh interval, e.g. 500ms, 1s, 5s (default 2s)")
     status.add_argument("--count", metavar="N", type=int,
                         help="--watch: stop after N refreshes")
+
+    forget = sub.add_parser(
+        "forget", help="stop re-applying a container's --persist shaping (keeps it for now)")
+    forget.add_argument("container", nargs="+")
+
+    follow = sub.add_parser(
+        "follow", help="re-apply --persist container shaping whenever the container starts",
+        description="Listen for container start events and re-apply the shaping recorded "
+        "with `apply --persist`. Runs until Ctrl-C; run it as a systemd user service "
+        "to make it automatic. Containers already restarted are handled first.")
+    follow.add_argument("--once", action="store_true",
+                        help="re-apply whatever is pending now, then exit")
+    follow.add_argument("--runtime", choices=("podman", "docker"),
+                        help="which runtime's events to follow (default: every one installed)")
 
     clear = sub.add_parser("clear", help="remove wanshape's qdiscs")
     clear.add_argument("container", nargs="+")
@@ -270,6 +287,9 @@ class _Commands:
 
     @staticmethod
     def apply(args: argparse.Namespace) -> int:
+        if getattr(args, "persist", False) and getattr(args, "duration", None):
+            raise WanshapeError("--persist and --duration don't mix: --duration clears "
+                                "the shaping, --persist brings it back after a restart")
         seconds = _duration(args)
         profile = _profile_from_args(args)
         names = _names(args.container)
@@ -306,6 +326,7 @@ class _Commands:
                     _rollback(target, backend, plan)
                     timer.cancel(_container_unit(target))
                 return EXIT_ERROR
+        _record_persist([p[0] for p in done], args, profile)
         return _summary([p[0].name for p in done], failed)
 
     @staticmethod
@@ -317,8 +338,42 @@ class _Commands:
         return _status_once(args)
 
     @staticmethod
+    def forget(args: argparse.Namespace) -> int:
+        missing = 0
+        for name in _names(args.container):
+            if persist.forget(name):
+                print(f"{name}: forgot the saved settings; current shaping is unchanged "
+                      "and won't come back after a restart")
+            else:
+                print(f"wanshape: {name}: no saved (--persist) settings", file=sys.stderr)
+                missing += 1
+        return EXIT_ERROR if missing else 0
+
+    @staticmethod
+    def follow(args: argparse.Namespace) -> int:
+        return _follow(args)
+
+    @staticmethod
     def clear(args: argparse.Namespace) -> int:
-        targets = [resolve(name, args.runtime, args.iface) for name in _names(args.container)]
+        names = _names(args.container)
+        if getattr(args, "only_netns", None) is None and not args.dry_run:
+            # Clearing stops future re-applies too, even for a container that's down.
+            records = persist.load()
+            down = []
+            for name in names:
+                if name not in records:
+                    continue
+                try:
+                    resolve(name, args.runtime, args.iface)
+                except WanshapeError:
+                    down.append(name)
+            for name in down:
+                persist.forget(name)
+                names.remove(name)
+                print(f"{name}: not running; forgot its saved (--persist) settings")
+            if not names:
+                return 0
+        targets = [resolve(name, args.runtime, args.iface) for name in names]
         for target in targets:
             only = getattr(args, "only_netns", None)
             only_pid = getattr(args, "only_pid", None)
@@ -331,7 +386,183 @@ class _Commands:
                 print(f"{target.name}: restarted since this timer was set; nothing to clear")
                 continue
             _clear_container(target, args)
+            if only is None and not args.dry_run and persist.forget(target.name):
+                print(f"{target.name}: forgot its saved (--persist) settings")
         return 0
+
+
+def _record_persist(targets: list[Target], args: argparse.Namespace, profile: Profile) -> None:
+    """After a successful apply: record --persist targets, or warn about a stale record."""
+    if args.dry_run:
+        return
+    records = persist.load()
+    for target in targets:
+        if getattr(args, "persist", False):
+            persist.remember(target, profile, args.direction, args.iface)
+            print(f"{target.name}: saved in {persist.path()}; `wanshape follow` re-applies "
+                  "it when the container restarts")
+        elif target.name in records:
+            print(f"wanshape: {target.name} still has saved --persist settings from before "
+                  f"({records[target.name]['profile'].get('name')}); add --persist to replace "
+                  f"them or `wanshape forget {target.name}`", file=sys.stderr)
+
+
+def _reapply_persisted(record: dict) -> tuple[str, str]:
+    """Re-apply one --persist record if its container is back and unshaped.
+
+    Returns (outcome, message), outcome one of: "shaped" (nothing to do),
+    "applied", "waiting" (container not running), "refused" (not safe, or a
+    conflict), "failed".
+    """
+    name = record["name"]
+    try:
+        target = resolve(name, record.get("runtime"), record.get("iface"))
+    except UnsupportedTarget as exc:
+        return "refused", f"{name}: {exc}; not re-applying"
+    except WanshapeError as exc:
+        if "ambiguous" in str(exc):
+            return "refused", f"{name}: {exc}; not re-applying"
+        return "waiting", f"{name}: not running; re-applied when it starts"
+    problem = persist.identity_problem(record, target)
+    if problem:
+        return "refused", (f"{problem}; not re-applying. Apply it again with --persist, "
+                           f"or `wanshape forget {name}`")
+    backend = get_backend(target)
+    live = inspect_live(backend, target.iface)
+    if live.egress or live.ingress:
+        entry = _entry_for(load_state(), target)
+        if entry is not None and entry.get("netns_inode") == target.netns_inode:
+            persist.update_id(name, target.id)
+            return "shaped", f"{name}: already shaped"
+    try:
+        profile = persist.profile_from(record)
+        plan = build_apply_plan(profile, target.iface, record["direction"], live, False)
+    except (WanshapeError, ProfileError, KeyError, TypeError) as exc:
+        return "refused", f"{name}: {exc}; not re-applying"
+    if live.egress or live.ingress:
+        # wanshape's qdiscs, but no state entry for this namespace: someone else's.
+        return "refused", (f"{name}: already shaped by another wanshape run (no state "
+                           "entry for this namespace); not re-applying")
+    if record.get("id") and record["id"] != target.id:
+        print(f"# {name} was recreated (new container ID, same name and image)",
+              file=sys.stderr)
+    args = argparse.Namespace(direction=record["direction"], allow_partial=False)
+    if not _apply_container((target, backend, live, plan), args, profile, None):
+        return "failed", f"{name}: re-apply failed; see above"
+    persist.update_id(name, target.id)
+    return "applied", f"{name}: re-applied {profile.name} to {record['direction']}"
+
+
+def _reapply_pending(names: list[str] | None = None) -> int:
+    """One pass over the --persist records; EXIT_ERROR if any was refused or failed."""
+    code = 0
+    for name, record in sorted(persist.load().items()):
+        if names is not None and name not in names:
+            continue
+        outcome, message = _reapply_persisted(record)
+        if outcome in ("refused", "failed"):
+            print(f"wanshape: {message}", file=sys.stderr)
+            code = EXIT_ERROR
+        elif outcome != "applied":
+            print(message)
+    return code
+
+
+def _event_command(runtime: str) -> list[str]:
+    if runtime == "podman":
+        return ["podman", "events", "--format", "json", "--filter", "type=container",
+                "--filter", "event=start", "--filter", "event=restart"]
+    return ["docker", "events", "--format", "{{json .}}", "--filter", "type=container",
+            "--filter", "event=start", "--filter", "event=restart"]
+
+
+def _handle_event(line: str, sleep=time.sleep) -> str | None:
+    """Re-apply the --persist record for the container in one event line, if any."""
+    event = persist.parse_event(line)
+    if event is None:
+        return None
+    name, container_id = event
+    records = persist.load()
+    record = records.get(name) or next(
+        (r for r in records.values() if container_id and r.get("id") == container_id), None)
+    if record is None:
+        return None
+    for attempt in range(3):   # a start event can come just before the PID is ready
+        outcome, message = _reapply_persisted(record)
+        if outcome != "waiting":
+            break
+        sleep(1 + attempt)
+    if outcome in ("refused", "failed"):
+        print(f"wanshape: {message}", file=sys.stderr)
+    else:
+        print(message)
+    sys.stdout.flush()
+    return outcome
+
+
+def _follow(args: argparse.Namespace, popen=subprocess.Popen) -> int:
+    code = _reapply_pending()
+    if args.once:
+        return code
+    runtimes = [args.runtime] if args.runtime else [
+        r for r in ("podman", "docker") if shutil.which(r)]
+    if not runtimes:
+        raise WanshapeError("no container runtime found (podman or docker)")
+    import queue
+    import signal
+    import threading
+
+    def stop_on_term(_signum, _frame):
+        raise KeyboardInterrupt   # systemd stops a service with SIGTERM: exit cleanly
+
+    with contextlib.suppress(ValueError):   # only possible in the main thread
+        signal.signal(signal.SIGTERM, stop_on_term)
+    lines: queue.Queue = queue.Queue()
+    procs: list = []
+    stop = threading.Event()
+
+    def reader(runtime: str) -> None:
+        delay = 1
+        while not stop.is_set():
+            try:
+                proc = popen(_event_command(runtime), stdout=subprocess.PIPE, text=True)
+            except OSError as exc:
+                lines.put((runtime, None, f"cannot follow {runtime} events: {exc}"))
+                return
+            procs.append(proc)
+            for line in proc.stdout:
+                lines.put((runtime, line, None))
+                delay = 1
+            proc.wait()
+            if stop.is_set():
+                return
+            lines.put((runtime, None, f"{runtime} events exited ({proc.returncode}); "
+                                      f"restarting in {delay}s"))
+            stop.wait(delay)
+            delay = min(delay * 2, 60)
+
+    print(f"following {', '.join(runtimes)} container starts; "
+          f"{len(persist.load())} container(s) saved with --persist (Ctrl-C to stop)")
+    sys.stdout.flush()
+    for runtime in runtimes:
+        threading.Thread(target=reader, args=(runtime,), daemon=True).start()
+    try:
+        while True:
+            _runtime, line, note = lines.get()
+            if note:
+                print(f"wanshape: {note}", file=sys.stderr)
+                continue
+            try:
+                _handle_event(line)
+            except WanshapeError as exc:   # keep following: one bad event isn't fatal
+                print(f"wanshape: {exc}", file=sys.stderr)
+    except KeyboardInterrupt:
+        return 0
+    finally:
+        stop.set()
+        for proc in procs:
+            with contextlib.suppress(OSError):
+                proc.terminate()
 
 
 def _parse_interval(text: str) -> float:
@@ -392,6 +623,7 @@ def _status_once(args: argparse.Namespace, compact: bool = False) -> int:
     targets: list[tuple[Target, dict | None]] = []
     names = _names(args.container)
     missing_messages: list[str] = []
+    records = persist.load()
     if names:
         host_names = {s.name for s in inspect_host(HostBackend()).slots.values()}
         for name in names:
@@ -400,7 +632,7 @@ def _status_once(args: argparse.Namespace, compact: bool = False) -> int:
                 targets.append((target, _entry_for(entries, target)))
             except WanshapeError:
                 # Host-network containers, labels and VMs live in host/VM mode only.
-                if name not in host_names:
+                if name not in host_names and name not in records:
                     missing_messages.append(
                         f"{name}: no wanshape shaping (not a running container, "
                         "and no host or VM target by that name)"
@@ -430,6 +662,20 @@ def _status_once(args: argparse.Namespace, compact: bool = False) -> int:
                     known.add(target.netns_inode)
                     targets.append((target, None))
 
+    # --persist records: a restarted container shows as pending until re-applied.
+    pending: list[dict] = []
+    listed = {t.name for t, _ in targets}
+    for name, record in sorted(records.items()):
+        if name in listed or (names and name not in names):
+            continue
+        try:
+            target = resolve(name, record.get("runtime"), record.get("iface"))
+        except WanshapeError:
+            pending.append(record)
+            continue
+        if not any(t.netns_inode == target.netns_inode for t, _ in targets):
+            targets.append((target, _entry_for(entries, target)))
+
     host_backend = HostBackend()
     host_live = inspect_host(host_backend)
     host_slots = [
@@ -451,7 +697,8 @@ def _status_once(args: argparse.Namespace, compact: bool = False) -> int:
     for target, entry in targets:
         backend = get_backend(target)
         live = inspect_live(backend, target.iface)
-        if entry is None and args.all and not names and not (live.egress or live.ingress):
+        if (entry is None and args.all and not names and not (live.egress or live.ingress)
+                and target.name not in records):
             continue  # scanned and not shaped: not worth a line
         raw_stats = stats(backend, target.iface) if not as_json and (
             live.egress or live.ingress) else None
@@ -460,10 +707,14 @@ def _status_once(args: argparse.Namespace, compact: bool = False) -> int:
     if as_json:
         for message in missing_messages:
             print(message, file=sys.stderr)
-        records = [status_view.host_record(slot, gone) for slot, gone, _ in host_rows]
-        records += [status_view.container_record(target, entry, live)
-                    for target, entry, live, _ in container_rows]
-        print(json.dumps({"schema_version": status_view.SCHEMA_VERSION, "targets": records},
+        vm_records = vmhook.load()
+        rows = [status_view.host_record(slot, gone, slot.kind == "vm" and slot.name in vm_records)
+                for slot, gone, _ in host_rows]
+        rows += [status_view.container_record(target, entry, live, target.name in records,
+                                                 records.get(target.name))
+                 for target, entry, live, _ in container_rows]
+        rows += [status_view.pending_record(record) for record in pending]
+        print(json.dumps({"schema_version": status_view.SCHEMA_VERSION, "targets": rows},
                          indent=None if compact else 2, sort_keys=True))
         return EXIT_ERROR if missing_messages else 0
 
@@ -482,14 +733,29 @@ def _status_once(args: argparse.Namespace, compact: bool = False) -> int:
         profile = entry.get("profile", "unknown") if entry else "unknown"
         stale = bool(entry and entry.get("netns_inode") != target.netns_inode)
         left = timer.remaining(entry.get("until")) if entry else None
+        active = live.egress or live.ingress
+        record = records.get(target.name)
+        if record and not entry:
+            profile = record["profile"].get("name", profile)
+        if record and (stale or not active):
+            note = (" PENDING REAPPLY (saved with --persist; `wanshape follow` "
+                    "re-applies it)")
+        elif stale:
+            note = " STALE (container recreated)"
+        else:
+            note = " persist" if record else ""
         print(f"{target.name}: profile={profile}"
               f" egress={'on' if live.egress else 'off'}"
               f" ingress={'on' if live.ingress else 'off'}"
-              + (f" ({left})" if left and (live.egress or live.ingress) else "")
-              + (" STALE (container recreated)" if stale else ""))
+              + (f" ({left})" if left and active else "")
+              + note)
         if raw_stats is not None:
             print(raw_stats)
-    shown = len(host_rows) + len(container_rows)
+    for record in pending:
+        print(f"{record['name']}: profile={record['profile'].get('name')} "
+              f"direction={record['direction']} PENDING REAPPLY (container not running; "
+              "saved with --persist)")
+    shown = len(host_rows) + len(container_rows) + len(pending)
     if not shown and not missing_messages:
         print("no wanshape shaping found" if args.all else "no wanshape state found")
     return EXIT_ERROR if missing_messages else 0
