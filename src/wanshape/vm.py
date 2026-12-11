@@ -115,7 +115,9 @@ def user_refusal(domain: str, iface: VmInterface, network: UserNetwork | None,
             f"Add a portForward to it (`virsh -c {uri} edit {domain}`), then run "
             f"`wanshape apply-host --ports PORTS {domain}`.\n"
             f"To shape its traffic to one server instead: wanshape apply-host --peer ADDRESS "
-            f"{domain}")
+            f"{domain}\n"
+            "(this also shapes the host's own traffic, and any other VM's or container's, "
+            "to that address)")
 
 
 def parse_domiflist(text: str) -> list[VmInterface]:

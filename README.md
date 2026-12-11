@@ -235,7 +235,8 @@ sudo ./bin/wanshape clear-host devbox
 Read the limits before you rely on it:
 
 - **Only forwarded inbound flows are shaped.** `apply-host --ports` acts on the host's port 2222, so it covers connections into the VM through that forward. Traffic the VM starts to the outside uses ephemeral host ports that the XML doesn't name, so it isn't shaped.
-- **To shape the VM's outbound traffic to one server**, use the server's address: `sudo ./bin/wanshape apply-host --peer 203.0.113.10 devbox --delay 50ms`. This shapes all traffic with that address on the host's default interface.
+- **To shape the VM's outbound traffic to one server**, use the server's address: `sudo ./bin/wanshape apply-host --peer 203.0.113.10 devbox --delay 50ms`. This shapes all traffic with that address on the host's default interface, including the host's own traffic and any other VM's or container's to that address, not just this VM's.
+- **Connections from the host to `localhost:2222` go over `lo`**, so they aren't shaped.
 - **No forwards at all?** Add a `<portForward>` (`virsh -c qemu:///session edit devbox`) or use `--peer`. wanshape won't guess.
 - **Which interface?** `apply-host` uses the default route's interface. Add `--iface NAME` (or `--via ADDRESS`) if the forwards arrive on another one.
 - **Verified:** the refusal text and exit code (unit tests), and the `apply-host` plan for that example (`--dry-run`). **Not verified here:** shaping a running user-mode VM, which needs a live `qemu:///session` VM and root.
