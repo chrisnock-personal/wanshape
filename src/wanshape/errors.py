@@ -23,6 +23,10 @@ class PrerequisiteError(WanshapeError):
     exit_code = 3
 
 
+class NamespaceAccessError(PrerequisiteError):
+    """A running container's namespaces belong to root: not gone, just not readable."""
+
+
 class ConflictError(WanshapeError):
     """Foreign tc state or overlapping targets; --force may override (exit code 4)."""
 

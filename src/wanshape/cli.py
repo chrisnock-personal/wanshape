@@ -18,7 +18,7 @@ from pathlib import Path
 from . import persist, privilege, reapply, timer, vmhook
 from . import status as status_view
 from .backends import get_backend
-from .errors import UnsupportedTarget, WanshapeError
+from .errors import NamespaceAccessError, UnsupportedTarget, WanshapeError
 from .host import (
     HostBackend,
     build_host_apply,
@@ -803,6 +803,8 @@ def _status_once(args: argparse.Namespace, compact: bool = False) -> int:
                 target = resolve(name)
                 targets.append((target, _entry_for(entries, target)
                                 or _entry_by_name(entries, target)))
+            except NamespaceAccessError as exc:
+                missing_messages.append(f"{name}: can't check it: {exc}")
             except WanshapeError:
                 # Host-network containers, labels and VMs live in host/VM mode only.
                 if name not in host_names and name not in records:
@@ -813,14 +815,22 @@ def _status_once(args: argparse.Namespace, compact: bool = False) -> int:
     else:
         for entry in entries.values():
             target = None
+            no_access = None
             for key in (entry.get("id"), entry.get("name")):
                 if not key:
                     continue
                 try:
                     target = resolve(key, entry.get("runtime"))
                     break
+                except NamespaceAccessError as exc:
+                    no_access = exc
+                    break
                 except WanshapeError:
                     pass
+            if no_access is not None:
+                print(f"wanshape: {entry.get('name')}: can't check it: {no_access}",
+                      file=sys.stderr)
+                continue
             if target is None:
                 print(f"wanshape: {entry.get('name')}: container is gone "
                       "(`wanshape status --prune` forgets it)", file=sys.stderr)
@@ -1509,6 +1519,11 @@ def _prune(entries: dict, stream=None) -> None:
     for key, entry in entries.items():
         try:
             target = resolve(entry.get("id") or key, entry.get("runtime"))
+        except NamespaceAccessError as exc:   # running, just root-owned: keep it (#42)
+            print(f"kept {entry.get('name', key)}: can't check it: {exc}",
+                  file=stream or sys.stdout)
+            kept[key] = entry
+            continue
         except WanshapeError:
             print(f"pruned {entry.get('name', key)}: container is gone", file=stream or sys.stdout)
             continue
