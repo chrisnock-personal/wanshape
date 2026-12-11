@@ -140,6 +140,7 @@ wanshape apply my-container --profile 3g --duration 10m    # clears itself after
 wanshape status [my-container]                            # read from the kernel, with counters
 wanshape status --all                                     # also scan every running container
 wanshape status --prune                                   # forget containers that are gone
+wanshape status --json [my-container]                     # one JSON document for scripts
 wanshape clear my-container
 ```
 
@@ -150,6 +151,8 @@ Applying again replaces the settings. `--force` replaces another tool's root qdi
 If one direction fails (for example the kernel has no `ifb` module, so incoming traffic can't be shaped), wanshape undoes everything it set and the container is left unshaped. `--allow-partial` keeps the direction that worked instead.
 
 `status` lists the containers in wanshape's state file (`~/.local/state/wanshape/state.json`). `status --all` also checks every running container you can shape, so it finds shaping applied by another user, by root, or before the state file was lost. `status --prune` forgets entries whose container was removed or recreated.
+
+`status --json` prints the same snapshot as one JSON document for scripts and CI, without the `tc` counters; the fields are documented in [docs/STATUS-JSON.md](docs/STATUS-JSON.md). Without `--json`, the text output is unchanged.
 
 Containers in a Podman pod, or started with `--network container:X`, share one network namespace: shaping one of them shapes all of them. `apply` says which other containers are affected, and the namespace has one state entry, so `status` and `clear` work through any member.
 

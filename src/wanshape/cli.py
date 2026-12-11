@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import json
 import os
 import shlex
 import shutil
@@ -12,6 +13,7 @@ import sys
 from pathlib import Path
 
 from . import privilege, timer, vmhook
+from . import status as status_view
 from .backends import get_backend
 from .errors import WanshapeError
 from .host import (
@@ -128,6 +130,8 @@ def _parser() -> argparse.ArgumentParser:
                         "including any the state file doesn't know about")
     status.add_argument("--prune", action="store_true",
                         help="drop state entries for containers that are gone or recreated")
+    status.add_argument("--json", action="store_true",
+                        help="print a stable JSON document instead of human-readable text")
 
     clear = sub.add_parser("clear", help="remove wanshape's qdiscs")
     clear.add_argument("container", nargs="+")
@@ -298,86 +302,7 @@ class _Commands:
 
     @staticmethod
     def status(args: argparse.Namespace) -> int:
-        entries = load_state()
-        if args.prune:
-            _prune(entries)
-            entries = load_state()
-        targets: list[tuple[Target, dict | None]] = []
-        names = _names(args.container)
-        missing = 0
-        if names:
-            host_names = {s.name for s in inspect_host(HostBackend()).slots.values()}
-            for name in names:
-                try:
-                    target = resolve(name)
-                    targets.append((target, _entry_for(entries, target)))
-                except WanshapeError:
-                    # Host-network containers, labels and VMs live in host/VM mode only.
-                    if name not in host_names:
-                        print(f"{name}: no wanshape shaping (not a running container, "
-                              "and no host or VM target by that name)")
-                        missing += 1
-        else:
-            for entry in entries.values():
-                target = None
-                for key in (entry.get("id"), entry.get("name")):
-                    if not key:
-                        continue
-                    try:
-                        target = resolve(key, entry.get("runtime"))
-                        break
-                    except WanshapeError:
-                        pass
-                if target is None:
-                    print(f"wanshape: {entry.get('name')}: container is gone "
-                          "(`wanshape status --prune` forgets it)", file=sys.stderr)
-                    continue
-                if any(t.netns_inode == target.netns_inode for t, _ in targets):
-                    continue  # another name for a namespace already listed
-                targets.append((target, entry))
-            if args.all:
-                known = {t.netns_inode for t, _ in targets}
-                for target in _scan_running():
-                    if target.netns_inode not in known:
-                        known.add(target.netns_inode)
-                        targets.append((target, None))
-        host_backend = HostBackend()
-        host_live = inspect_host(host_backend)
-        host_slots = [
-            slot for slot in sorted(host_live.slots.values(), key=lambda x: x.slot)
-            if not names or slot.name in names
-        ]
-        for slot in host_slots:
-            gone = not host_live.iface(slot.iface).exists
-            what = (f"vm mode, device={slot.iface}" if slot.kind == "vm"
-                    else f"host mode, iface={slot.iface} {slot.describe()}")
-            left = timer.remaining(slot.until)
-            print(f"{slot.name}: {what} profile={slot.profile} direction={slot.direction}"
-                  + (f" ({left})" if left else "")
-                  + (f" STALE ({slot.iface} is gone; re-apply or clear-host)" if gone else ""))
-            for dev in (slot.up, slot.down):
-                print(host_backend.run(["tc", "-s", "qdisc", "show", "dev", dev]).strip())
-        shown = len(host_slots)
-        for target, entry in targets:
-            backend = get_backend(target)
-            live = inspect_live(backend, target.iface)
-            if entry is None and args.all and not names and not (
-                    live.egress or live.ingress):
-                continue  # scanned and not shaped: not worth a line
-            shown += 1
-            profile = entry.get("profile", "unknown") if entry else "unknown"
-            stale = bool(entry and entry.get("netns_inode") != target.netns_inode)
-            left = timer.remaining(entry.get("until")) if entry else None
-            print(f"{target.name}: profile={profile}"
-                  f" egress={'on' if live.egress else 'off'}"
-                  f" ingress={'on' if live.ingress else 'off'}"
-                  + (f" ({left})" if left and (live.egress or live.ingress) else "")
-                  + (" STALE (container recreated)" if stale else ""))
-            if live.egress or live.ingress:
-                print(stats(backend, target.iface))
-        if not shown and not missing:
-            print("no wanshape shaping found" if args.all else "no wanshape state found")
-        return EXIT_ERROR if missing else 0
+        return _status_once(args)
 
     @staticmethod
     def clear(args: argparse.Namespace) -> int:
@@ -395,6 +320,119 @@ class _Commands:
                 continue
             _clear_container(target, args)
         return 0
+
+
+def _status_once(args: argparse.Namespace) -> int:
+    """Collect one live snapshot, then render it as text or versioned JSON."""
+    as_json = getattr(args, "json", False)
+    entries = load_state()
+    if args.prune:
+        _prune(entries, stream=sys.stderr if as_json else None)
+        entries = load_state()
+    targets: list[tuple[Target, dict | None]] = []
+    names = _names(args.container)
+    missing_messages: list[str] = []
+    if names:
+        host_names = {s.name for s in inspect_host(HostBackend()).slots.values()}
+        for name in names:
+            try:
+                target = resolve(name)
+                targets.append((target, _entry_for(entries, target)))
+            except WanshapeError:
+                # Host-network containers, labels and VMs live in host/VM mode only.
+                if name not in host_names:
+                    missing_messages.append(
+                        f"{name}: no wanshape shaping (not a running container, "
+                        "and no host or VM target by that name)"
+                    )
+    else:
+        for entry in entries.values():
+            target = None
+            for key in (entry.get("id"), entry.get("name")):
+                if not key:
+                    continue
+                try:
+                    target = resolve(key, entry.get("runtime"))
+                    break
+                except WanshapeError:
+                    pass
+            if target is None:
+                print(f"wanshape: {entry.get('name')}: container is gone "
+                      "(`wanshape status --prune` forgets it)", file=sys.stderr)
+                continue
+            if any(t.netns_inode == target.netns_inode for t, _ in targets):
+                continue  # another name for a namespace already listed
+            targets.append((target, entry))
+        if args.all:
+            known = {t.netns_inode for t, _ in targets}
+            for target in _scan_running():
+                if target.netns_inode not in known:
+                    known.add(target.netns_inode)
+                    targets.append((target, None))
+
+    host_backend = HostBackend()
+    host_live = inspect_host(host_backend)
+    host_slots = [
+        slot for slot in sorted(host_live.slots.values(), key=lambda x: x.slot)
+        if not names or slot.name in names
+    ]
+    host_rows = []
+    for slot in host_slots:
+        gone = not host_live.iface(slot.iface).exists
+        raw_stats = None
+        if not as_json:
+            raw_stats = [
+                host_backend.run(["tc", "-s", "qdisc", "show", "dev", dev]).strip()
+                for dev in (slot.up, slot.down)
+            ]
+        host_rows.append((slot, gone, raw_stats))
+
+    container_rows = []
+    for target, entry in targets:
+        backend = get_backend(target)
+        live = inspect_live(backend, target.iface)
+        if entry is None and args.all and not names and not (live.egress or live.ingress):
+            continue  # scanned and not shaped: not worth a line
+        raw_stats = stats(backend, target.iface) if not as_json and (
+            live.egress or live.ingress) else None
+        container_rows.append((target, entry, live, raw_stats))
+
+    if as_json:
+        for message in missing_messages:
+            print(message, file=sys.stderr)
+        records = [status_view.host_record(slot, gone) for slot, gone, _ in host_rows]
+        records += [status_view.container_record(target, entry, live)
+                    for target, entry, live, _ in container_rows]
+        print(json.dumps({"schema_version": status_view.SCHEMA_VERSION, "targets": records},
+                         indent=2, sort_keys=True))
+        return EXIT_ERROR if missing_messages else 0
+
+    for message in missing_messages:
+        print(message)
+    for slot, gone, raw_stats in host_rows:
+        what = (f"vm mode, device={slot.iface}" if slot.kind == "vm"
+                else f"host mode, iface={slot.iface} {slot.describe()}")
+        left = timer.remaining(slot.until)
+        print(f"{slot.name}: {what} profile={slot.profile} direction={slot.direction}"
+              + (f" ({left})" if left else "")
+              + (f" STALE ({slot.iface} is gone; re-apply or clear-host)" if gone else ""))
+        for text in raw_stats or []:
+            print(text)
+    for target, entry, live, raw_stats in container_rows:
+        profile = entry.get("profile", "unknown") if entry else "unknown"
+        stale = bool(entry and entry.get("netns_inode") != target.netns_inode)
+        left = timer.remaining(entry.get("until")) if entry else None
+        print(f"{target.name}: profile={profile}"
+              f" egress={'on' if live.egress else 'off'}"
+              f" ingress={'on' if live.ingress else 'off'}"
+              + (f" ({left})" if left and (live.egress or live.ingress) else "")
+              + (" STALE (container recreated)" if stale else ""))
+        if raw_stats is not None:
+            print(raw_stats)
+    shown = len(host_rows) + len(container_rows)
+    if not shown and not missing_messages:
+        print("no wanshape shaping found" if args.all else "no wanshape state found")
+    return EXIT_ERROR if missing_messages else 0
 
 
 def _clear_container(target: Target, args: argparse.Namespace) -> None:
@@ -929,16 +967,17 @@ def _rollback(target: Target, backend, plan) -> None:
           "(use --allow-partial to keep the direction that worked)", file=sys.stderr)
 
 
-def _prune(entries: dict) -> None:
+def _prune(entries: dict, stream=None) -> None:
     kept = {}
     for key, entry in entries.items():
         try:
             target = resolve(entry.get("id") or key, entry.get("runtime"))
         except WanshapeError:
-            print(f"pruned {entry.get('name', key)}: container is gone")
+            print(f"pruned {entry.get('name', key)}: container is gone", file=stream or sys.stdout)
             continue
         if entry.get("netns_inode") != target.netns_inode:
-            print(f"pruned {entry.get('name', key)}: container was recreated")
+            print(f"pruned {entry.get('name', key)}: container was recreated",
+                  file=stream or sys.stdout)
             continue
         kept[key] = entry
     save_state(kept)
