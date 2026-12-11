@@ -4,7 +4,13 @@ import unittest
 from wanshape.errors import ConflictError, UnsupportedTarget, WanshapeError
 from wanshape.host import HostLive, HostSlot, IfaceState, build_host_apply, parse_alias, parse_ports
 from wanshape.profiles import load_profiles
-from wanshape.vm import check_tap_mac, choose_interface, parse_domiflist, resolve_vm
+from wanshape.vm import (
+    check_tap_mac,
+    choose_interface,
+    parse_domiflist,
+    parse_user_network,
+    resolve_vm,
+)
 
 # `virsh -q domiflist` as printed by libvirt 11 on the laptop (direct) plus tap cases.
 DIRECT = " -   direct   enp0s13f0u1u2c2   e1000   00:0c:29:85:e5:1d\n"
@@ -140,6 +146,143 @@ class VmPlanTests(unittest.TestCase):
         self.assertEqual(plan.slot.iface, "vnet7")
         self.assertFalse(any(c[:3] == ["tc", "filter", "del"] for c in plan.commands))
         self.assertIn(["ip", "link", "del", "wsh0up"], plan.commands)
+
+
+# `virsh dumpxml` of a defined (never started) qemu:///session domain with a passt
+# user interface, as libvirt 12.6 writes it: portForward ranges and the backend.
+USER_XML = """<domain type='qemu'><name>wsprobe-user</name><devices>
+  <interface type='user'>
+    <mac address='52:54:00:00:00:01'/>
+    <portForward proto='tcp'><range start='2222' to='22'/></portForward>
+    <portForward proto='udp'><range start='5060' end='5062'/></portForward>
+    <model type='virtio'/>
+    <backend type='passt'/>
+  </interface>
+</devices></domain>"""
+
+BARE_USER_XML = """<domain type='qemu'><name>plain</name><devices>
+  <interface type='user'>
+    <mac address='52:54:00:00:00:01'/>
+    <model type='virtio'/>
+  </interface>
+</devices></domain>"""
+
+USER_LINE = " -   user   -   virtio   52:54:00:00:00:01\n"
+
+
+class UserNetworkingTests(unittest.TestCase):
+    def refusal(self, xml_text=None, unreadable=False, mac=None):
+        ifaces = parse_domiflist(USER_LINE)
+        network = None
+        if xml_text is not None:
+            network = lambda iface: parse_user_network(xml_text, iface.mac)  # noqa: E731
+        if unreadable:
+            network = lambda iface: None  # noqa: E731
+        with self.assertRaises(UnsupportedTarget) as caught:
+            choose_interface("vm", ifaces, mac, network=network)
+        self.assertEqual(caught.exception.exit_code, 2)
+        return str(caught.exception)
+
+    def test_refusal_gives_the_host_mode_command_for_listed_ports(self):
+        message = self.refusal(USER_XML)
+        self.assertIn("user-mode networking", message)
+        self.assertIn("tcp 2222, udp 5060-5062", message)
+        self.assertIn("wanshape apply-host --ports 2222,5060-5062 vm", message)
+
+    def test_no_forwards_guesses_no_ports(self):
+        message = self.refusal(BARE_USER_XML)
+        self.assertIn("forwards no host ports", message)
+        self.assertIn("won't guess", message)
+        self.assertIn("apply-host --ports PORTS vm", message)
+        self.assertIn("apply-host --peer ADDRESS vm", message)
+        self.assertNotIn("--ports 2", message)
+
+    def test_unreadable_xml_says_so_and_guesses_nothing(self):
+        message = self.refusal(unreadable=True)
+        self.assertIn("couldn't read the VM's XML", message)
+        self.assertIn("virsh -c qemu:///system dumpxml vm", message)
+        self.assertNotIn("apply-host --ports 2", message)
+
+    def test_refusal_without_xml_callable_still_exits_2(self):
+        with self.assertRaises(UnsupportedTarget):
+            choose_interface("vm", parse_domiflist(USER_LINE))
+
+    def test_parse_reads_passt_and_forwards(self):
+        net = parse_user_network(USER_XML, "52:54:00:00:00:01")
+        self.assertTrue(net.passt)
+        self.assertEqual([(f.proto, f.ports, f.guest) for f in net.forwards],
+                         [("tcp", "2222", "22"), ("udp", "5060-5062", "")])
+
+    def test_parse_plain_user_interface_has_no_passt_and_no_forwards(self):
+        net = parse_user_network(BARE_USER_XML, "52:54:00:00:00:01")
+        self.assertFalse(net.passt)
+        self.assertEqual(net.forwards, [])
+
+    def test_parse_picks_the_interface_with_the_chosen_mac(self):
+        two = ("<domain><devices>"
+               "<interface type='user'><mac address='52:54:00:00:00:09'/>"
+               "<portForward proto='tcp'><range start='8080' to='80'/></portForward></interface>"
+               "<interface type='user'><mac address='52:54:00:00:00:01'/>"
+               "<portForward proto='tcp'><range start='2222' to='22'/></portForward></interface>"
+               "</devices></domain>")
+        net = parse_user_network(two, "52:54:00:00:00:01")
+        self.assertEqual([f.ports for f in net.forwards], ["2222"])
+
+    def test_bad_xml_is_unknown_not_empty(self):
+        self.assertIsNone(parse_user_network("<domain", "52:54:00:00:00:01"))
+
+    def test_resolve_reads_xml_only_for_user_interfaces(self):
+        calls = []
+
+        def virsh(uri, *args):
+            calls.append((uri, args))
+            if args[0] == "dumpxml":
+                return USER_XML
+            return USER_LINE
+
+        with self.assertRaises(UnsupportedTarget) as caught:
+            resolve_vm("vm", "qemu:///session", virsh=virsh)
+        self.assertEqual(caught.exception.exit_code, 2)
+        self.assertIn("wanshape apply-host --ports 2222,5060-5062 vm", str(caught.exception))
+        self.assertEqual(calls, [("qemu:///session", ("domiflist", "vm")),
+                                 ("qemu:///session", ("dumpxml", "vm"))])
+
+    def test_tap_resolve_never_reads_xml(self):
+        calls = []
+
+        def virsh(uri, *args):
+            calls.append(args)
+            return " vnet3   network   default   virtio   52:54:00:aa:bb:01\n"
+
+        import wanshape.vm as vm
+        original = vm.check_tap_mac
+        vm.check_tap_mac = lambda device, mac: None
+        try:
+            self.assertEqual(resolve_vm("web", virsh=virsh).device, "vnet3")
+        finally:
+            vm.check_tap_mac = original
+        self.assertEqual(calls, [("domiflist", "web")])
+
+    def test_cli_apply_vm_on_user_networking_exits_2(self):
+        import contextlib
+        import io
+
+        import wanshape.vm as vm
+        from wanshape.cli import main
+
+        def fake(uri, *args):
+            return USER_XML if args[0] == "dumpxml" else USER_LINE
+
+        original = vm._virsh
+        vm._virsh = fake
+        err = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(err):
+                code = main(["apply-vm", "vm", "--delay", "10ms", "--dry-run"])
+        finally:
+            vm._virsh = original
+        self.assertEqual(code, 2)
+        self.assertIn("wanshape apply-host --ports 2222,5060-5062 vm", err.getvalue())
 
 
 if __name__ == "__main__":
