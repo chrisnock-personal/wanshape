@@ -110,6 +110,19 @@ ws apply-host sip-b --ports 42000 --iface h0 --profile 4g > /dev/null
 expect "second target" udp 42000 30 80           # 25 ms each way, 10 ms jitter
 ws status | grep -q "sip-b: host mode, .*profile=4g" || fail "status does not show sip-b"
 echo "ok   status lists both targets"
+ws status --json | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d["schema_version"] == 1, d
+t = {r["name"]: r for r in d["targets"]}
+a, b = t["sip-a"], t["sip-b"]
+assert a["mode"] == "host" and a["interface"] == "h0" and a["state"] == "active", a
+assert a["ports"] == ["40000-40010"] and a["direction"] == "egress", a
+assert a["shaping"] == {"egress": True, "ingress": False}, a
+assert b["profile"] == "4g" and b["ports"] == ["42000"], b
+assert b["shaping"] == {"egress": True, "ingress": True}, b
+' || fail "status --json does not match the host targets"
+echo "ok   status --json matches the host targets"
 
 ws clear-host sip-a > /dev/null
 expect "first target cleared" udp 40001 0 5
@@ -118,6 +131,12 @@ echo "ok   clsact kept for the remaining target"
 
 ws clear-host --all > /dev/null
 expect "all cleared" udp 42000 0 5
+ws status --json | python3 -c '
+import json, sys
+assert json.load(sys.stdin)["targets"] == []' || fail "status --json lists cleared targets"
+set +e; ws status --json sip-b > /dev/null 2>&1; code=$?; set -e
+[ "$code" -eq 1 ] || fail "status --json for a cleared host target exited $code, expected 1"
+echo "ok   status --json empty after clear-host"
 tc qdisc show dev h0 | grep -q clsact && fail "clsact left behind"
 ip link show type ifb | grep -q wsh && fail "IFB left behind"
 echo "ok   nothing left behind"

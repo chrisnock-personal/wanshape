@@ -67,6 +67,13 @@ ws apply-vm testvm --delay 40ms > /dev/null
 expect "40 ms each way" 75 95
 ws status | grep -q "testvm: vm mode, device=vnet0" || fail "status does not show testvm"
 echo "ok   status shows the VM"
+ws status --json testvm | python3 -c '
+import json, sys
+r, = json.load(sys.stdin)["targets"]
+assert r["mode"] == "vm" and r["device"] == "vnet0" and r["state"] == "active", r
+assert r["shaping"] == {"egress": True, "ingress": True}, r
+' || fail "status --json does not match the VM"
+echo "ok   status --json shows the VM"
 
 # Direction mapping: "egress" is the VM's upload, which arrives on the tap's ingress hook.
 ws apply-vm testvm --delay 1ms --loss 100% --direction egress > /dev/null
@@ -129,6 +136,11 @@ echo "ok   --persist and the libvirt hook re-apply after a restart"
 ws apply-vm testvm --delay 20ms > /dev/null
 ip link del vnet0
 ws status | grep -q "testvm: .*STALE" || fail "stale target not reported"
+ws status --json | python3 -c '
+import json, sys
+r, = json.load(sys.stdin)["targets"]
+assert r["name"] == "testvm" and r["stale"] and r["state"] == "stale" and not r["active"], r
+' || fail "status --json does not mark the VM stale"
 ws clear-vm testvm > /dev/null
 ip link show type ifb | grep -q wsh && fail "IFBs left after clearing a stale target"
 echo "ok   stale target reported and cleared"
