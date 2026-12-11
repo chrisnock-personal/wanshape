@@ -664,24 +664,34 @@ def run_plan(backend, commands: Sequence[Command]) -> None:
 LOCK_DIR = Path("/run/wanshape")   # fixed: every root run must agree on it
 
 
+def _check_lock_dir() -> None:
+    info = os.lstat(LOCK_DIR)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+        raise WanshapeError(f"{LOCK_DIR} must be a root-owned directory others can't write")
+
+
 @contextlib.contextmanager
 def host_lock(timeout: float | None = None):
     """Serialise host and VM changes (two applies would otherwise pick one slot).
 
     The lock lives in a directory only root can write (/run/wanshape, 0700),
     opened without following symlinks, so another local user can neither hold
-    it nor switch it off. Without root nothing is locked: such a run is refused
-    by require_root() before it changes anything. With `timeout` (the libvirt
-    hook), waiting longer raises instead of blocking a VM start.
+    it nor switch it off. A --sudo run takes the same lock through
+    `sudo flock` (#44), so it is serialised with root runs and the libvirt
+    hook. A run with neither root nor --sudo takes no lock: require_root()
+    refuses it before it changes anything. With `timeout` (the libvirt hook),
+    waiting longer raises instead of blocking a VM start.
     """
     if os.geteuid() != 0:
-        yield
+        if privilege.enabled():
+            with _sudo_lock(timeout):
+                yield
+        else:
+            yield
         return
     try:
         LOCK_DIR.mkdir(mode=0o700, exist_ok=True)
-        info = os.lstat(LOCK_DIR)
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
-            raise WanshapeError(f"{LOCK_DIR} must be a root-owned directory others can't write")
+        _check_lock_dir()
         fd = os.open(LOCK_DIR / "lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     except OSError as exc:
         raise PrerequisiteError(f"cannot take the wanshape lock in {LOCK_DIR}: {exc}") from exc
@@ -702,6 +712,47 @@ def host_lock(timeout: float | None = None):
         yield
     finally:
         os.close(fd)   # releases the lock
+
+
+_LOCK_BUSY = 75   # flock's exit code when -w runs out
+
+
+@contextlib.contextmanager
+def _sudo_lock(timeout: float | None):
+    """Hold the root lock through `sudo flock` while the --sudo run changes things.
+
+    flock (util-linux) runs a tiny shell that says "locked" and then waits on
+    its stdin; closing that pipe, or this process dying, releases the lock.
+    """
+    try:
+        made = subprocess.run(["sudo", "--", "mkdir", "-p", "-m", "0700", str(LOCK_DIR)],
+                              text=True, capture_output=True)
+        if made.returncode != 0:
+            raise PrerequisiteError(f"cannot create {LOCK_DIR} through sudo: "
+                                    f"{made.stderr.strip()}")
+        _check_lock_dir()
+        wait = ["-w", f"{timeout:g}", "-E", str(_LOCK_BUSY)] if timeout is not None else []
+        proc = subprocess.Popen(
+            ["sudo", "--", "flock", "-x", *wait, str(LOCK_DIR / "lock"),
+             "sh", "-c", "echo locked; read _"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    except OSError as exc:
+        raise PrerequisiteError(f"cannot take the wanshape lock in {LOCK_DIR}: {exc}") from exc
+    try:
+        if proc.stdout.readline().strip() != "locked":
+            code = proc.wait()
+            if code == _LOCK_BUSY:
+                raise WanshapeError(f"another wanshape run held the lock for {timeout:.0f} s")
+            raise PrerequisiteError(f"cannot take the wanshape lock in {LOCK_DIR} through "
+                                    f"sudo flock (exit {code}); is util-linux installed?")
+        yield
+    finally:
+        for pipe in (proc.stdin, proc.stdout):
+            try:
+                pipe.close()      # EOF on stdin ends `read`, and flock lets go
+            except OSError:
+                pass
+        proc.wait()
 
 
 # --------------------------------------------------------------- containers
