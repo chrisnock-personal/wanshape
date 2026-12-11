@@ -84,7 +84,7 @@ tap ingress (from the guest, its upload)  -> wsh<N>up
 tap egress  (to the guest, its download)  -> wsh<N>dn
 ```
 
-The device comes from `virsh domiflist` and must carry the VM's MAC (`fe:` + the guest's MAC for a tap, the guest's MAC itself for macvtap), so a reused `vnetN`/`macvtapN` name can't redirect the shaping. A `direct` interface's macvtap device has its hooks the other way round from a tap (measured), like a container's interface, and the slot records `dev=macvtap`. `user`/passt has no host device (use host mode).
+The device comes from `virsh domiflist` and must carry the VM's MAC (`fe:` + the guest's MAC for a tap, the guest's MAC itself for macvtap), so a reused `vnetN`/`macvtapN` name can't redirect the shaping. A `direct` interface's macvtap device has its hooks the other way round from a tap (measured), like a container's interface, and the slot records `dev=macvtap`. `user`/passt has no host device: `apply-vm` refuses it with exit 2, reads the interface's `<portForward>` ranges from `virsh dumpxml` and prints the `apply-host --ports` command for them. Ports the XML doesn't list are never guessed (README: user-mode VMs).
 
 ### 4.4 The netem tree (all modes)
 
