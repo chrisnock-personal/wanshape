@@ -141,6 +141,7 @@ wanshape status [my-container]                            # read from the kernel
 wanshape status --all                                     # also scan every running container
 wanshape status --prune                                   # forget containers that are gone
 wanshape status --json [my-container]                     # one JSON document for scripts
+wanshape status --watch [my-container] --interval 1s      # live counters until Ctrl-C
 wanshape clear my-container
 ```
 
@@ -153,6 +154,8 @@ If one direction fails (for example the kernel has no `ifb` module, so incoming 
 `status` lists the containers in wanshape's state file (`~/.local/state/wanshape/state.json`). `status --all` also checks every running container you can shape, so it finds shaping applied by another user, by root, or before the state file was lost. `status --prune` forgets entries whose container was removed or recreated.
 
 `status --json` prints the same snapshot as one JSON document for scripts and CI, without the `tc` counters; the fields are documented in [docs/STATUS-JSON.md](docs/STATUS-JSON.md). Without `--json`, the text output is unchanged.
+
+`status --watch` repeats the same view every `--interval` (default `2s`; `500ms`, `5s` and `1m` work too) with the `tc -s` counters (bytes and packets sent, drops, backlog), so you can watch shaping act during a test. Name targets to narrow it; it works for container, host-mode and VM targets and needs no more privilege than `status` itself. On a terminal it redraws the screen; piped, each refresh is appended under a `wanshape status --watch, every ...` header. It only reads: Ctrl-C exits 0 and leaves shaping and state as they are. `--count N` stops after N refreshes, and `--watch --json` prints one compact JSON document per line per refresh. If a named target doesn't exist it exits 1 straight away, as `status` does.
 
 Containers in a Podman pod, or started with `--network container:X`, share one network namespace: shaping one of them shapes all of them. `apply` says which other containers are affected, and the namespace has one state entry, so `status` and `clear` work through any member.
 

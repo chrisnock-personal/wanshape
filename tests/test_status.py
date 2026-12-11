@@ -136,5 +136,108 @@ class StatusJsonCliTests(unittest.TestCase):
         self.assertTrue(cli._parser().parse_args(["status", "--json"]).json)
 
 
+def watch_args(**kw):
+    values = dict(container=[], all=False, prune=False, json=False, watch=True,
+                  interval="1s", count=None)
+    values.update(kw)
+    return argparse.Namespace(**values)
+
+
+class StatusWatchTests(unittest.TestCase):
+    def watch(self, args, once_codes=None, interrupt_after=None):
+        calls = []
+        codes = iter(once_codes or [])
+
+        def once(a, compact=False):
+            calls.append((a.prune, compact))
+            print(f"snapshot {len(calls)}")
+            return next(codes, 0)
+
+        sleeps = []
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            if interrupt_after is not None and len(sleeps) >= interrupt_after:
+                raise KeyboardInterrupt
+
+        with mock.patch.object(cli, "_status_once", side_effect=once), \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            code = cli._status_watch(args, sleep=sleep, clock=lambda _: "12:00:00")
+        return code, calls, sleeps, out.getvalue()
+
+    def test_refreshes_until_count(self):
+        code, calls, sleeps, out = self.watch(watch_args(count=3, interval="500ms"))
+        self.assertEqual(code, 0)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(sleeps, [0.5, 0.5])
+        self.assertEqual(out.count("wanshape status --watch, every 500ms (12:00:00"), 3)
+        self.assertIn("snapshot 3", out)
+
+    def test_ctrl_c_exits_zero(self):
+        code, calls, _, _ = self.watch(watch_args(), interrupt_after=2)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(calls), 2)
+
+    def test_ctrl_c_during_a_refresh_exits_zero(self):
+        with mock.patch.object(cli, "_status_once", side_effect=KeyboardInterrupt), \
+                mock.patch("sys.stdout", new_callable=io.StringIO):
+            self.assertEqual(cli._status_watch(watch_args(), sleep=lambda _: None), 0)
+
+    def test_prune_runs_once(self):
+        _, calls, _, _ = self.watch(watch_args(prune=True, count=3))
+        self.assertEqual([prune for prune, _ in calls], [True, False, False])
+
+    def test_missing_named_target_stops_with_its_exit_code(self):
+        code, calls, sleeps, _ = self.watch(watch_args(container=["nope"]), once_codes=[1])
+        self.assertEqual(code, 1)
+        self.assertEqual((len(calls), sleeps), (1, []))
+
+    def test_json_is_one_compact_document_per_refresh_without_headers(self):
+        code, calls, _, out = self.watch(watch_args(json=True, count=2))
+        self.assertEqual(code, 0)
+        self.assertTrue(all(compact for _, compact in calls))
+        self.assertNotIn("--watch", out)
+
+    def test_json_watch_lines_parse(self):
+        with mock.patch.object(cli, "load_state", return_value={}), \
+                mock.patch.object(cli, "inspect_host", return_value=HostLive()), \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            code = cli._status_watch(watch_args(json=True, count=2), sleep=lambda _: None)
+        self.assertEqual(code, 0)
+        lines = out.getvalue().splitlines()
+        self.assertEqual([json.loads(line) for line in lines],
+                         [{"schema_version": 1, "targets": []}] * 2)
+
+    def test_watch_reads_live_counters_each_refresh(self):
+        entry = {"abc": {"id": "abc", "name": "test", "netns_inode": 42, "profile": "3g"}}
+        counters = iter(["Sent 100 bytes", "Sent 900 bytes"])
+        with mock.patch.object(cli, "load_state", return_value=entry), \
+                mock.patch.object(cli, "resolve", return_value=target()), \
+                mock.patch.object(cli, "get_backend", return_value=FakeBackend()), \
+                mock.patch.object(cli, "inspect_live", return_value=live()), \
+                mock.patch.object(cli, "stats", side_effect=lambda *_: next(counters)), \
+                mock.patch.object(cli, "inspect_host", return_value=HostLive()), \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            code = cli._status_watch(watch_args(count=2), sleep=lambda _: None)
+        self.assertEqual(code, 0)
+        text = out.getvalue()
+        self.assertLess(text.index("Sent 100 bytes"), text.index("Sent 900 bytes"))
+
+    def test_interval_parsing(self):
+        self.assertEqual(cli._parse_interval("2"), 2)
+        self.assertEqual(cli._parse_interval("1.5s"), 1.5)
+        self.assertEqual(cli._parse_interval("250ms"), 0.25)
+        self.assertEqual(cli._parse_interval("1m"), 60)
+        for bad in ("fast", "100ms", "-1s", ""):
+            with self.assertRaises(cli.WanshapeError):
+                cli._parse_interval(bad)
+
+    def test_count_needs_watch_and_parser_defaults(self):
+        args = cli._parser().parse_args(["status"])
+        self.assertFalse(args.watch)
+        self.assertEqual(args.interval, "2s")
+        self.assertEqual(cli.main(["status", "--count", "2"]), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

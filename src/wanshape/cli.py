@@ -6,10 +6,12 @@ import argparse
 import contextlib
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from . import privilege, timer, vmhook
@@ -132,6 +134,12 @@ def _parser() -> argparse.ArgumentParser:
                         help="drop state entries for containers that are gone or recreated")
     status.add_argument("--json", action="store_true",
                         help="print a stable JSON document instead of human-readable text")
+    status.add_argument("--watch", action="store_true",
+                        help="refresh the view (with live counters) until Ctrl-C")
+    status.add_argument("--interval", metavar="TIME", default="2s",
+                        help="--watch refresh interval, e.g. 500ms, 1s, 5s (default 2s)")
+    status.add_argument("--count", metavar="N", type=int,
+                        help="--watch: stop after N refreshes")
 
     clear = sub.add_parser("clear", help="remove wanshape's qdiscs")
     clear.add_argument("container", nargs="+")
@@ -302,6 +310,10 @@ class _Commands:
 
     @staticmethod
     def status(args: argparse.Namespace) -> int:
+        if getattr(args, "watch", False):
+            return _status_watch(args)
+        if getattr(args, "count", None) is not None:
+            raise WanshapeError("--count only works with --watch")
         return _status_once(args)
 
     @staticmethod
@@ -322,7 +334,55 @@ class _Commands:
         return 0
 
 
-def _status_once(args: argparse.Namespace) -> int:
+def _parse_interval(text: str) -> float:
+    """--interval: plain seconds, or a number with ms, s or m."""
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)(ms|s|m)?", text.strip())
+    if not match:
+        raise WanshapeError(f"invalid interval {text!r} (e.g. 500ms, 1s, 5s)")
+    value = float(match.group(1)) * {"ms": 0.001, "s": 1, "m": 60, None: 1}[match.group(2)]
+    if value < 0.2:
+        raise WanshapeError("interval must be at least 200ms")
+    return value
+
+
+def _status_watch(args: argparse.Namespace, sleep=time.sleep, clock=time.strftime) -> int:
+    """Re-run the status snapshot every --interval until Ctrl-C (or --count refreshes).
+
+    Read-only: nothing is applied or cleared, and Ctrl-C between or during refreshes
+    exits 0. On a terminal the screen is redrawn; otherwise each refresh is appended
+    with a header line, and with --json each refresh is one JSON document per line.
+    """
+    interval = _parse_interval(args.interval)
+    if args.count is not None and args.count < 1:
+        raise WanshapeError("--count must be at least 1")
+    as_json = getattr(args, "json", False)
+    redraw = sys.stdout.isatty() and not as_json
+    shown = 0
+    try:
+        while True:
+            if redraw:
+                sys.stdout.write("\033[H\033[2J")
+            if not as_json:
+                print(f"wanshape status --watch, every {args.interval} "
+                      f"({clock('%H:%M:%S')}, Ctrl-C to stop)")
+            code = _status_once(args, compact=True)
+            sys.stdout.flush()
+            if code and not shown:
+                return code  # a named target doesn't exist: nothing to watch
+            args.prune = False  # prune once, not on every refresh
+            shown += 1
+            if args.count is not None and shown >= args.count:
+                return 0
+            if not as_json:
+                print()
+            sleep(interval)
+    except KeyboardInterrupt:
+        if not as_json:
+            print()
+        return 0
+
+
+def _status_once(args: argparse.Namespace, compact: bool = False) -> int:
     """Collect one live snapshot, then render it as text or versioned JSON."""
     as_json = getattr(args, "json", False)
     entries = load_state()
@@ -404,7 +464,7 @@ def _status_once(args: argparse.Namespace) -> int:
         records += [status_view.container_record(target, entry, live)
                     for target, entry, live, _ in container_rows]
         print(json.dumps({"schema_version": status_view.SCHEMA_VERSION, "targets": records},
-                         indent=2, sort_keys=True))
+                         indent=None if compact else 2, sort_keys=True))
         return EXIT_ERROR if missing_messages else 0
 
     for message in missing_messages:
