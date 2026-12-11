@@ -17,7 +17,9 @@ from __future__ import annotations
 
 import json
 import os
+import pwd
 import shlex
+import stat
 import sys
 import syslog
 import xml.etree.ElementTree as ET
@@ -31,6 +33,7 @@ CONFIG = Path(os.environ.get("WANSHAPE_VM_CONFIG", "/etc/wanshape/vms.json"))
 HOOK_DIR = Path(os.environ.get("WANSHAPE_LIBVIRT_HOOKS", "/etc/libvirt/hooks")) / "qemu.d"
 HOOK = HOOK_DIR / "wanshape"
 LOG_ERR = syslog.LOG_ERR
+LOG_WARNING = syslog.LOG_WARNING
 
 
 def log(message: str, level: int = syslog.LOG_INFO) -> None:
@@ -117,6 +120,51 @@ def hook_script() -> str:
         f"PYTHONPATH={shlex.quote(str(package_root))} exec {shlex.quote(sys.executable)} "
         "-m wanshape.cli vm-hook \"$@\"\n"
     )
+
+
+def code_paths() -> list[Path]:
+    """What the hook makes root run: the wanshape package and the Python interpreter."""
+    package = Path(__file__).resolve().parent
+    files = sorted(p for p in package.rglob("*") if p.is_file())
+    exe = Path(sys.executable)
+    return [package, *files, package.parent, exe, exe.resolve()]
+
+
+def _owner(uid: int) -> str:
+    try:
+        return pwd.getpwuid(uid).pw_name
+    except KeyError:
+        return f"uid {uid}"
+
+
+def writable_without_root(paths: list[Path] | None = None) -> list[str]:
+    """The paths that let someone other than root change what the hook runs (#43).
+
+    The hook runs as root on every VM start, so each file it runs, and every
+    directory above it, must be owned by root and not writable by group or
+    others (a sticky directory such as /tmp is fine). A pipx install in a home
+    directory fails this: the user, or anything running as the user, could
+    edit the code and gain root at the next VM start.
+    """
+    found: list[str] = []
+    seen: set[Path] = set()
+    for path in paths if paths is not None else code_paths():
+        for item in (path, *path.parents):
+            if item in seen:
+                continue
+            seen.add(item)
+            try:
+                info = os.lstat(item)
+            except OSError:
+                continue
+            if stat.S_ISLNK(info.st_mode):
+                continue    # a link's own mode means nothing; its directory and target count
+            if info.st_uid != 0:
+                found.append(f"{item} (owned by {_owner(info.st_uid)})")
+            elif info.st_mode & 0o022 and not (stat.S_ISDIR(info.st_mode)
+                                               and info.st_mode & stat.S_ISVTX):
+                found.append(f"{item} (writable by group or others)")
+    return found
 
 
 def install() -> Path:

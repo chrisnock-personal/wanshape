@@ -126,7 +126,7 @@ echo "ok   two VMs in one command, cleared together"
 
 # --persist and the libvirt hook (#3), with the hook called as libvirt would.
 export WANSHAPE_VM_CONFIG="$WORK/vms.json" WANSHAPE_LIBVIRT_HOOKS="$WORK/hooks"
-ws install-vm-hook > /dev/null
+ws install-vm-hook --allow-user-writable > /dev/null 2>&1   # the test copy is user-owned (#43)
 [ -x "$WORK/hooks/qemu.d/wanshape" ] || fail "hook not installed"
 ws apply-vm testvm --delay 15ms --persist > /dev/null 2>&1
 grep -q '"testvm"' "$WORK/vms.json" || fail "--persist recorded nothing"
