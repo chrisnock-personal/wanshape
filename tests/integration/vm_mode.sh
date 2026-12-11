@@ -19,7 +19,7 @@ fi
 
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 WORK=$(mktemp -d)
-export PYTHONPATH="$REPO/src" PATH="$WORK/bin:$PATH"
+export PYTHONPATH="$REPO/src" PATH="$WORK/bin:$PATH" XDG_STATE_HOME="$WORK/state"
 ws() { python3 -m wanshape.cli "$@"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 MAC=52:54:00:12:34:56
@@ -31,7 +31,7 @@ cat > "$WORK/bin/virsh" <<EOF
 # Stand-in for: virsh -c URI -q domiflist testvm
 case "\$*" in
     *"domiflist testvm2"*) echo " vnet1   network   default   virtio   52:54:00:12:34:57" ;;
-    *"domiflist testvm"*) echo " vnet0   network   default   virtio   $MAC" ;;
+    *"domiflist testvm"*) echo " \$(cat "$WORK/testvm.dev" 2> /dev/null || echo vnet0)   network   default   virtio   $MAC" ;;
     *) echo "error: failed to get domain" >&2; exit 1 ;;
 esac
 EOF
@@ -45,14 +45,17 @@ ip tuntap add vnet0 mode tap
 ip link set vnet0 address fe:54:00:12:34:56   # as libvirt does: guest MAC, first byte fe
 ip link set vnet0 master br0
 ip link set vnet0 up
-qemu-system-x86_64 -enable-kvm -m 256 -snapshot -drive "file=$WANSHAPE_VM_IMAGE,if=virtio" \
-    -netdev tap,id=n0,ifname=vnet0,script=no,downscript=no \
-    -device "virtio-net-pci,netdev=n0,mac=$MAC" \
-    -display none -serial "file:$WORK/console.log" -pidfile "$WORK/qemu.pid" &
+boot() {  # boot TAP: start the guest on this tap and wait until it answers
+    qemu-system-x86_64 -enable-kvm -m 256 -snapshot -drive "file=$WANSHAPE_VM_IMAGE,if=virtio" \
+        -netdev tap,id=n0,ifname="$1",script=no,downscript=no \
+        -device "virtio-net-pci,netdev=n0,mac=$MAC" \
+        -display none -serial "file:$WORK/console.log" -pidfile "$WORK/qemu.pid" &
+    QEMU=$!
+    for i in $(seq 1 120); do ping -c1 -W1 "$GUEST" > /dev/null 2>&1 && break; sleep 1; done
+    ping -c1 -W1 "$GUEST" > /dev/null 2>&1 || { tail -20 "$WORK/console.log"; fail "guest never answered"; }
+}
 trap 'kill $(cat "$WORK/qemu.pid" 2>/dev/null) 2>/dev/null || true; rm -rf "$WORK"' EXIT
-
-for i in $(seq 1 120); do ping -c1 -W1 "$GUEST" > /dev/null 2>&1 && break; sleep 1; done
-ping -c1 -W1 "$GUEST" > /dev/null 2>&1 || { tail -20 "$WORK/console.log"; fail "guest never answered"; }
+boot vnet0
 
 rtt() { ping -c 6 -i 0.3 -q "$GUEST" | awk -F/ '/rtt/ {printf "%d", $5}'; }
 expect() {  # expect LABEL MIN MAX
@@ -140,9 +143,45 @@ ws clear-vm testvm > /dev/null
 grep -q '"testvm"' "$WORK/vms.json" && fail "clear-vm did not forget the VM"
 echo "ok   --persist and the libvirt hook re-apply after a restart"
 
+# reapply (#32): a real guest restart on a new tap, then one command.
+ws apply-vm testvm2 --delay 5ms > /dev/null      # another target, left alone
+other() { ws status --json testvm2 | python3 -c '
+import json, sys
+r, = json.load(sys.stdin)["targets"]; print(r["device"], r["ifbs"], r["state"])'; }
+OTHER=$(other)
+ws apply-vm testvm --delay 30ms > /dev/null
+expect "30 ms before the restart" 55 80
+kill "$QEMU"; wait "$QEMU" || true             # the guest is down
+ip link del vnet0                               # libvirt removes the tap ...
+ip tuntap add vnet2 mode tap                    # ... and makes a new one on start
+ip link set vnet2 address fe:54:00:12:34:56
+ip link set vnet2 master br0
+ip link set vnet2 up
+echo vnet2 > "$WORK/testvm.dev"
+boot vnet2
+ws status | grep -q "testvm: .*STALE (vnet0 is gone; .wanshape reapply testvm." \
+    || fail "the restarted VM is not reported stale"
+expect "a restart loses the shaping" 0 5
+ws reapply testvm > /dev/null || fail "reapply failed"
+expect "reapply brings back 30 ms" 55 80
+ws status --json testvm | python3 -c '
+import json, sys
+r, = json.load(sys.stdin)["targets"]
+assert r["device"] == "vnet2" and r["state"] == "active" and not r["stale"], r
+' || fail "status after reapply"
+[ "$(other)" = "$OTHER" ] || fail "reapply touched testvm2: $(other), was $OTHER"
+ws reapply testvm | grep -q "active; nothing to reapply" || fail "a second reapply did something"
+ws clear-vm testvm testvm2 > /dev/null
+ws status --json | python3 -c '
+import json, sys
+assert json.load(sys.stdin)["targets"] == []' || fail "state left after clearing"
+ip link show type ifb | grep -q wsh && fail "IFBs left after clearing"
+expect "cleared" 0 5
+echo "ok   reapply after a real guest restart on a new tap; the other VM untouched"
+
 # A VM restart recreates the tap under a new name: the old target goes stale.
 ws apply-vm testvm --delay 20ms > /dev/null
-ip link del vnet0
+ip link del vnet2
 ws status | grep -q "testvm: .*STALE" || fail "stale target not reported"
 ws status --json | python3 -c '
 import json, sys

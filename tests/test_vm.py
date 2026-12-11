@@ -1,6 +1,7 @@
 import json
 import unittest
 
+import tests  # noqa: F401  (stubbed timers, throw-away state directory)
 from wanshape.errors import ConflictError, UnsupportedTarget, WanshapeError
 from wanshape.host import HostLive, HostSlot, IfaceState, build_host_apply, parse_alias, parse_ports
 from wanshape.profiles import load_profiles

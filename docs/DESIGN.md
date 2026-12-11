@@ -15,7 +15,7 @@ wanshape applies netem/tc WAN impairments (delay, jitter, loss, duplication, cor
 
 **Non-goals**
 - macOS, Windows, Docker Desktop, Kubernetes.
-- Shaping that survives a target being recreated (a new network namespace or tap device) by default; `status` reports it stale. Re-applying is opt-in: `apply-vm --persist` with the libvirt hook (#3), and `apply --persist` with `wanshape follow` for containers (#27).
+- Shaping that survives a target being recreated (a new network namespace or tap device) by default; `status` reports it stale. Re-applying is opt-in: `apply-vm --persist` with the libvirt hook (#3), and `apply --persist` with `wanshape follow` for containers (#27). `wanshape reapply` restores a stale target once, on request, from the recorded settings (#32).
 - A required daemon or API. Timers (`--duration`) use systemd, not a wanshape process. `wanshape follow` is the one long-running command, and only for containers saved with `--persist`, since container runtimes have no start hook.
 
 ## 2. Constraints that shape the design
@@ -96,7 +96,7 @@ The device comes from `virsh domiflist` and must carry the VM's MAC (`fe:` + the
 
 **The kernel is the source of truth.**
 - *Container mode:* wanshape's qdiscs carry handle `5753:`, its ingress filter pref `49152`, its IFB is `wanshape0`. The state file (`$XDG_STATE_HOME/wanshape/state.json`) holds only what the kernel can't: the profile name, the root qdisc found before the first apply, whether wanshape added `clsact`, the namespace inode (to detect a recreated container) and the `--duration` expiry. `status --all` scans running containers for shaping the file doesn't know about; `status --prune` forgets gone or recreated containers.
-- *Host and VM modes:* no file. Each target's metadata (name, kind, profile, interface, ports, remote ports, peer, direction, clsact ownership, expiry, and for VMs the device type and guest MAC) is the alias of its `wsh<N>up` IFB, readable without root. A VM slot whose device now carries another guest's MAC (libvirt reused the name) is taken over by the new VM's apply. A target whose device has gone (VM restart) is shown as stale.
+- *Host and VM modes:* no state file. Each target's metadata (name, kind, profile, interface, ports, remote ports, peer, direction, clsact ownership, expiry, and for VMs the device type and guest MAC) is the alias of its `wsh<N>up` IFB, readable without root. A VM slot whose device now carries another guest's MAC (libvirt reused the name) is taken over by the new VM's apply. A target whose device has gone (VM restart) is shown as stale. The alias holds only the profile name, so for `reapply` (#32) the resolved settings of each successful host/VM apply are also kept in `$XDG_STATE_HOME/wanshape/host-settings.json` (dropped by `clear-host`/`clear-vm`); they are used only while the alias still names the same profile.
 
 ## 6. Safety rules
 

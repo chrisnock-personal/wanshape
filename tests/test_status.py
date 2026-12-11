@@ -128,7 +128,8 @@ class StatusJsonCliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(
             out.getvalue(),
-            "test: profile=3g egress=on ingress=on STALE (container recreated)\ntc stats\n",
+            "test: profile=3g egress=on ingress=on STALE (container recreated; "
+            "`wanshape reapply test`)\ntc stats\n",
         )
 
     def test_parser_keeps_json_opt_in(self):

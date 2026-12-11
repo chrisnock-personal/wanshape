@@ -247,12 +247,79 @@ ws forget ws-it-r > /dev/null
 ws status --json ws-it-r | python3 -c '
 import json, sys
 r, = json.load(sys.stdin)["targets"]
-assert not r["persist"] and r["state"] == "unshaped", r
+assert not r["persist"] and not r["active"], r   # stale: its old entry
 ' || fail "forget left the record"
 ws apply ws-it-r --delay 10ms --persist > /dev/null
 ws clear ws-it-r > /dev/null
 grep -q ws-it-r "$STATE/wanshape/persist.json" && fail "clear left the record"
 echo "ok   forget and clear remove the saved settings"
+
+echo "# reapply: explicit recovery of a stale container (#32)"
+state_of() {  # state_of NAME: its status --json state
+    ws status --json "$1" | python3 -c 'import json, sys; print(json.load(sys.stdin)["targets"][0]["state"])'
+}
+entry_of() {  # entry_of NAME: its state.json entry, to show it was not touched
+    python3 -c 'import json, sys
+print(sorted((e["applied_at"], e["netns_inode"]) for e in json.load(open(sys.argv[1])).values()
+             if e["name"] == sys.argv[2]))' "$STATE/wanshape/state.json" "$1"
+}
+ws apply ws-it-a --delay 25ms > /dev/null        # another active target, left alone
+A_BEFORE=$(entry_of ws-it-a)
+ws apply ws-it-r --delay 40ms > /dev/null
+expect "40 ms before the restart" ws-it-b "$R_IP" 9999 75 115
+podman restart -t 0 ws-it-r > /dev/null
+R_IP=$(r_ip)
+expect "a restart leaves it stale" ws-it-b "$R_IP" 9999 0 10
+ws status ws-it-r | grep -q "STALE (container recreated; .wanshape reapply ws-it-r.)" \
+    || fail "status does not point at reapply"
+[ "$(state_of ws-it-r)" = stale ] || fail "status --json does not show stale"
+ws reapply ws-it-r > /dev/null || fail "reapply failed"
+expect "reapply brings back 40 ms" ws-it-b "$R_IP" 9999 75 115
+[ "$(state_of ws-it-r)" = active ] || fail "status after reapply is not active"
+ws reapply ws-it-r | grep -q "active; nothing to reapply" || fail "a second reapply did something"
+expect "the other target still 25 ms" ws-it-b "$A_IP" 9999 45 80
+[ "$(entry_of ws-it-a)" = "$A_BEFORE" ] || fail "reapply touched the other target"
+echo "ok   reapply after a restart, once, and only that container"
+
+podman rm -f -t 0 ws-it-r > /dev/null            # recreated: new ID, same image
+podman run -d --init --name ws-it-r --network ws-it ws-it-img2 python3 -c "$ECHO_PY" 9999 > /dev/null
+R_IP=$(r_ip)
+[ "$(state_of ws-it-r)" = stale ] || fail "the recreated container is not stale"
+ws reapply --all > /dev/null || fail "reapply --all failed"
+expect "reapply --all after a recreate" ws-it-b "$R_IP" 9999 75 115
+[ "$(entry_of ws-it-a)" = "$A_BEFORE" ] || fail "reapply --all touched an active target"
+[ "$(python3 -c 'import json, sys
+print(sum(e["name"] == "ws-it-r" for e in json.load(open(sys.argv[1])).values()))' \
+    "$STATE/wanshape/state.json")" = 1 ] || fail "the stale entry was kept next to the new one"
+ws clear ws-it-r > /dev/null
+grep -q '"ws-it-r"' "$STATE/wanshape/state.json" && fail "clear left the state entry"
+expect "cleared" ws-it-b "$R_IP" 9999 0 10
+echo "ok   reapply --all after a recreate; clear removes the state"
+
+ws apply ws-it-r --delay 40ms > /dev/null        # recreated from another image: refused
+podman rm -f -t 0 ws-it-r > /dev/null
+run ws-it-r --network ws-it
+R_IP=$(r_ip)
+set +e; ws reapply ws-it-r > /dev/null 2> "$STATE/reapply.log"; code=$?; set -e
+[ "$code" -eq 1 ] || fail "reapply with a different image exited $code, expected 1"
+grep -q "now runs image" "$STATE/reapply.log" || fail "no reason for the image refusal"
+grep -q "wanshape apply ws-it-r --delay 40ms" "$STATE/reapply.log" || fail "no apply command given"
+expect "different image left unshaped" ws-it-b "$R_IP" 9999 0 10
+ws apply ws-it-r --delay 40ms > /dev/null        # saved by an older version: no settings
+python3 -c 'import json, sys
+path = sys.argv[1]; data = json.load(open(path))
+for e in data.values():
+    e.pop("settings", None)
+json.dump(data, open(path, "w"))' "$STATE/wanshape/state.json"
+podman restart -t 0 ws-it-r > /dev/null
+R_IP=$(r_ip)
+set +e; ws reapply ws-it-r > /dev/null 2> "$STATE/reapply.log"; code=$?; set -e
+[ "$code" -eq 1 ] || fail "reapply without saved settings exited $code, expected 1"
+grep -q "not guessing" "$STATE/reapply.log" || fail "no reason for the settings refusal"
+expect "no settings, left unshaped" ws-it-b "$R_IP" 9999 0 10
+ws status --prune > /dev/null
+ws clear ws-it-a > /dev/null
+echo "ok   reapply refuses a different image and missing settings, with the command to run"
 
 echo "# refusals"
 set +e
