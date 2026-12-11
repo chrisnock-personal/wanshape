@@ -197,6 +197,18 @@ journalctl --user -u wanshape-follow     # what it re-applied, or why it refused
 
 wanshape re-applies only when it's safe. It refuses, with the reason on stderr (and exit 1 from `follow --once`), when the container with that name now runs a **different image**, uses host networking, matches several containers, or has another tool's qdisc on its interface. A recreated container (new ID, same name and image, as `docker compose up` does) is re-applied. To accept a new image, apply again with `--persist`. `--persist` can't be combined with `--duration`. Applying again without `--persist` keeps the old saved settings and says so; add `--persist` to replace them, or `forget` them.
 
+### Re-applying once by hand: `reapply`
+
+Without `--persist`, a target that `status` marks STALE (restarted or recreated container, restarted VM) can be brought back in one step:
+
+```sh
+wanshape reapply my-container        # or a VM / apply-host name; several names are fine
+wanshape reapply --all               # every stale target; active ones are left alone
+wanshape reapply my-vm --dry-run     # show the plan only
+```
+
+It re-applies the settings wanshape recorded at the last apply, and only to stale targets: an active one is a no-op. It refuses (exit 1, reason and the `apply` command to run on stderr) when it can't be sure: the container now runs a different image, the settings weren't recorded (applied by an older version), the apply was timed with `--duration`, or a host-mode interface is gone. Host and VM settings are kept in `~/.local/state/wanshape/host-settings.json` (root's, under `sudo`).
+
 ## Host mode: `apply-host`
 
 A host-network container has no network namespace of its own, so wanshape picks out its traffic on a host interface by **local port**: packets leaving from those ports and packets arriving to them, UDP and TCP, IPv4 and IPv6. Other traffic on the interface is not delayed or queued differently, and the interface's root qdisc is not touched.
@@ -249,7 +261,7 @@ sudo ./bin/wanshape clear-vm freepbx
 `--direction egress` is the VM's upload (what it sends), `ingress` its download. It uses the same engine as host mode: the VM's device gets a `clsact` qdisc and a pair of IFBs, its root qdisc is untouched, and the state is kept in the kernel.
 
 - **Supported:** `network` and `bridge` interfaces (and `ethernet`), which use a tap device, and `direct` interfaces, which use a macvtap device (whose hooks run the other way round; wanshape handles that). Traffic between VMs on the same bridge or macvtap parent is shaped too. **Not supported:** `user`/passt networking (the default for `qemu:///session`), which has no host device; see [user-mode VMs](#user-mode-vms-passt-and-qemusession) for the host-mode workaround. A macvtap guest can't be reached from its own host (a macvtap limitation), so test it from another VM or machine.
-- **A VM restart loses the shaping**, because libvirt recreates the tap, often under a new name. `status` marks the target STALE; run `apply-vm` again, or let wanshape do it: `apply-vm --persist` records the VM's settings in `/etc/wanshape/vms.json`, and a libvirt hook installed once with `sudo wanshape install-vm-hook` (then restart `virtqemud` or `libvirtd`) re-applies them whenever libvirt starts the VM. `clear-vm` forgets them; `uninstall-vm-hook` removes the hook. Each hook call is logged to syslog (`journalctl -t wanshape-vm-hook`), since libvirt discards a successful hook's stderr. The live-libvirt restart test with delay measurement is still pending: [verification checklist](docs/VM-HOOK-VERIFICATION.md).
+- **A VM restart loses the shaping**, because libvirt recreates the tap, often under a new name. `status` marks the target STALE; run `sudo wanshape reapply VM` (or `apply-vm` again), or let wanshape do it: `apply-vm --persist` records the VM's settings in `/etc/wanshape/vms.json`, and a libvirt hook installed once with `sudo wanshape install-vm-hook` (then restart `virtqemud` or `libvirtd`) re-applies them whenever libvirt starts the VM. `clear-vm` forgets them; `uninstall-vm-hook` removes the hook. Each hook call is logged to syslog (`journalctl -t wanshape-vm-hook`), since libvirt discards a successful hook's stderr. The live-libvirt restart test with delay measurement is still pending: [verification checklist](docs/VM-HOOK-VERIFICATION.md).
 - If the VM's interface has a libvirt `<bandwidth><outbound>` limit, libvirt has put an `ingress` qdisc on the tap that can't coexist with `clsact`, and wanshape refuses (exit 4).
 
 ### User-mode VMs (passt, and `qemu:///session`)
@@ -290,7 +302,7 @@ Read the limits before you rely on it:
 ## Limitations
 
 - A rootful container (Docker, or rootful Podman) needs root (`sudo`). A sidecar-container backend for docker-group users without sudo was designed but isn't planned: with root, wanshape already shapes rootful containers directly.
-- Shaping is lost when a container restarts (its network namespace goes away). `status` reports such entries as stale; `apply --persist` with `wanshape follow` re-applies it ([above](#keeping-shaping-across-container-restarts---persist-and-follow)).
+- Shaping is lost when a container restarts (its network namespace goes away). `status` reports such entries as stale; `wanshape reapply` restores it once, and `apply --persist` with `wanshape follow` re-applies it automatically ([above](#keeping-shaping-across-container-restarts---persist-and-follow)).
 - Loss on outgoing traffic behaves like real network loss for both TCP and UDP: measured, TCP retransmitted about as much as with the same loss at the receiver, and UDP lost about the configured share ([measurement](docs/SPIKE-RESULTS.md#loss-on-the-way-out-tcp-and-udp--laptop-2026-11-25)).
 
 ## Tests

@@ -344,7 +344,7 @@ class StatusTests(StateDir):
     def test_unpersisted_restart_is_still_stale(self):
         entries = {"abc": {"id": "abc", "name": "test", "netns_inode": 42, "profile": "3g"}}
         _, text = self.status(container(netns_inode=99), live(), entries, False)
-        self.assertIn("STALE (container recreated)", text)
+        self.assertIn("STALE (container recreated; `wanshape reapply test`)", text)
         _, raw = self.status(container(netns_inode=99), live(), entries, True)
         record, = json.loads(raw)["targets"]
         self.assertEqual((record["state"], record["persist"]), ("stale", False))

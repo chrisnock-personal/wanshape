@@ -12,9 +12,10 @@ import shutil
 import subprocess
 import sys
 import time
+from dataclasses import asdict
 from pathlib import Path
 
-from . import persist, privilege, timer, vmhook
+from . import persist, privilege, reapply, timer, vmhook
 from . import status as status_view
 from .backends import get_backend
 from .errors import UnsupportedTarget, WanshapeError
@@ -158,6 +159,19 @@ def _parser() -> argparse.ArgumentParser:
     follow.add_argument("--runtime", choices=("podman", "docker"),
                         help="which runtime's events to follow (default: every one installed)")
 
+    again = sub.add_parser(
+        "reapply", help="re-apply the saved settings to stale targets (restarted or recreated)",
+        description="Bring back the shaping of a target `wanshape status` reports as stale: "
+        "a container that was restarted or recreated, or a VM that was restarted. Uses the "
+        "settings wanshape saved; when it can't be sure (no saved settings, a different "
+        "image, a timed apply) it refuses and prints the apply command to run instead. "
+        "Other targets are not touched.")
+    again.add_argument("name", nargs="*", help="target name(s)")
+    again.add_argument("--all", action="store_true", help="every stale target")
+    again.add_argument("--connect", "-c", default="qemu:///system", metavar="URI",
+                       help="libvirt URI, for VMs (default qemu:///system)")
+    again.add_argument("--dry-run", action="store_true", help="print commands only")
+
     clear = sub.add_parser("clear", help="remove wanshape's qdiscs")
     clear.add_argument("container", nargs="+")
     clear.add_argument("--direction", choices=("egress", "ingress", "both"), default="both")
@@ -222,7 +236,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         handler = {"apply-host": _apply_host, "clear-host": _clear_host,
                    "clear-vm": _clear_host, "apply-vm": _apply_vm, "vm-hook": _vm_hook,
-                   "install-vm-hook": _install_vm_hook,
+                   "install-vm-hook": _install_vm_hook, "reapply": _reapply,
                    "uninstall-vm-hook": _uninstall_vm_hook}.get(
             args.command) or getattr(_Commands, args.command)
         return handler(args)
@@ -407,12 +421,12 @@ def _record_persist(targets: list[Target], args: argparse.Namespace, profile: Pr
                   f"them or `wanshape forget {target.name}`", file=sys.stderr)
 
 
-def _reapply_persisted(record: dict) -> tuple[str, str]:
+def _reapply_persisted(record: dict, dry_run: bool = False) -> tuple[str, str]:
     """Re-apply one --persist record if its container is back and unshaped.
 
     Returns (outcome, message), outcome one of: "shaped" (nothing to do),
-    "applied", "waiting" (container not running), "refused" (not safe, or a
-    conflict), "failed".
+    "applied", "planned" (dry run), "waiting" (container not running),
+    "refused" (not safe, or a conflict), "failed".
     """
     name = record["name"]
     try:
@@ -446,7 +460,11 @@ def _reapply_persisted(record: dict) -> tuple[str, str]:
     if record.get("id") and record["id"] != target.id:
         print(f"# {name} was recreated (new container ID, same name and image)",
               file=sys.stderr)
-    args = argparse.Namespace(direction=record["direction"], allow_partial=False)
+    if dry_run:
+        _print_plan(plan, backend, target)
+        return "planned", f"{name}: would re-apply {profile.name} to {record['direction']}"
+    args = argparse.Namespace(direction=record["direction"], allow_partial=False,
+                              iface=record.get("iface"))
     if not _apply_container((target, backend, live, plan), args, profile, None):
         return "failed", f"{name}: re-apply failed; see above"
     persist.update_id(name, target.id)
@@ -466,6 +484,134 @@ def _reapply_pending(names: list[str] | None = None) -> int:
         elif outcome != "applied":
             print(message)
     return code
+
+
+def _reapply(args: argparse.Namespace) -> int:
+    """`wanshape reapply`: one explicit recovery pass over stale targets (#32)."""
+    names = _names(args.name)
+    if args.all == bool(names):
+        raise WanshapeError("give target name(s) or --all (every stale target)")
+    entries = load_state()
+    records = persist.load()
+    by_name: dict[str, list[dict]] = {}
+    for key, entry in entries.items():
+        by_name.setdefault(entry.get("name") or key, []).append(entry)
+    host_live = inspect_host(HostBackend())
+    slots = {s.name: s for s in host_live.slots.values()}
+    wanted = names or sorted(set(by_name) | set(records) | set(slots))
+    outcomes: list[str] = []
+    for name in wanted:
+        if name in slots:
+            outcome, message = _reapply_slot(slots[name], host_live, args)
+        elif name in records:
+            outcome, message = _reapply_persisted(records[name], args.dry_run)
+            if outcome == "waiting":
+                outcome, message = "refused", (
+                    f"{name}: not running; start it first (`wanshape follow` re-applies "
+                    "its saved settings when it starts)")
+        elif name in by_name:
+            outcome, message = _reapply_container(name, by_name[name], args.dry_run)
+        else:
+            outcome, message = "refused", f"{name}: no wanshape target by that name"
+        outcomes.append(outcome)
+        if outcome in ("refused", "failed"):
+            print(f"wanshape: {message}", file=sys.stderr)
+        elif outcome in ("shaped", "active"):
+            if names:
+                print(f"{name}: active; nothing to reapply")
+        elif outcome == "planned":
+            print(f"# {message}")
+    if not any(o not in ("shaped", "active") for o in outcomes):
+        if not names:
+            print("no stale targets")
+        return 0
+    return EXIT_ERROR if any(o in ("refused", "failed") for o in outcomes) else 0
+
+
+def _reapply_container(name: str, group: list[dict], dry_run: bool) -> tuple[str, str]:
+    """Re-apply a container's state entry to its new network namespace."""
+    entry = max(group, key=lambda e: e.get("applied_at") or "")
+    command = reapply.container_command(name, entry.get("profile"), entry.get("settings"),
+                                        entry.get("direction", "both"), entry.get("runtime"),
+                                        entry.get("iface"))
+    try:
+        target = resolve(name, entry.get("runtime"), entry.get("iface"))
+    except UnsupportedTarget as exc:
+        return "refused", f"{name}: {exc}; not reapplying"
+    except WanshapeError as exc:
+        if "ambiguous" in str(exc):
+            return "refused", f"{name}: {exc}; not reapplying"
+        return "refused", (f"{name}: not running; start it, then `wanshape reapply {name}` "
+                           f"(or forget it: `wanshape status --prune`)")
+    backend = get_backend(target)
+    live = inspect_live(backend, target.iface)
+    shaped = live.egress or live.ingress
+    # The kernel can reuse a namespace's inode number: only live shaping is proof.
+    if shaped and any(e.get("netns_inode") == target.netns_inode for e in group):
+        return "active", f"{name}: active"
+    problem = reapply.entry_identity_problem(entry, target)
+    if problem:
+        return "refused", (f"{problem}; not reapplying. If it is the right container: "
+                           f"`{command}`")
+    if entry.get("until"):
+        return "refused", (f"{name}: was applied with --duration (until "
+                           f"{time.strftime('%H:%M', time.localtime(entry['until']))}); "
+                           f"wanshape doesn't restart a timed run. Run `{command} --duration TIME`")
+    profile, note = reapply.profile_for(entry.get("profile"), entry.get("settings"))
+    if profile is None:
+        return "refused", f"{name}: {note}; not guessing. Run `{command}`"
+    if note:
+        print(f"# {name}: {note}", file=sys.stderr)
+    if shaped:
+        return "refused", (f"{name}: already has wanshape shaping with no state entry for "
+                           "this namespace; check `wanshape status`")
+    try:
+        plan = build_apply_plan(profile, target.iface, entry["direction"], live, False)
+    except WanshapeError as exc:
+        return "refused", f"{name}: {exc}; not reapplying"
+    if dry_run:
+        _print_plan(plan, backend, target)
+        return "planned", f"{name}: would re-apply {profile.name} to {entry['direction']}"
+    args = argparse.Namespace(direction=entry["direction"], allow_partial=False,
+                              iface=entry.get("iface"))
+    if not _apply_container((target, backend, live, plan), args, profile, None):
+        return "failed", f"{name}: reapply failed; see above"
+    return "applied", f"{name}: re-applied {profile.name} to {entry['direction']}"
+
+
+def _reapply_slot(slot, live, args: argparse.Namespace) -> tuple[str, str]:
+    """Re-apply a VM target to the VM's new tap; host-mode targets only get advice."""
+    name = slot.name
+    if live.iface(slot.iface).exists:
+        return "active", f"{name}: active"
+    saved = vmhook.load().get(name) if slot.kind == "vm" else None
+    settings = saved.get("profile") if saved else reapply.host_settings(slot)
+    command = reapply.host_command(slot, settings)
+    if slot.kind != "vm":
+        return "refused", (f"{name}: interface {slot.iface} is gone. When it is back, run "
+                           f"`{command}`; or `wanshape clear-host {name}`")
+    if slot.until:
+        return "refused", (f"{name}: was applied with --duration (until "
+                           f"{time.strftime('%H:%M', time.localtime(slot.until))}); "
+                           f"wanshape doesn't restart a timed run. Run `{command} --duration TIME`")
+    profile, note = reapply.profile_for(slot.profile, settings)
+    if profile is None:
+        return "refused", f"{name}: {note}; not guessing. Run `{command}`"
+    if note:
+        print(f"# {name}: {note}", file=sys.stderr)
+    try:
+        iface = resolve_vm(name, args.connect, slot.mac)
+    except WanshapeError as exc:
+        return "refused", f"{name}: {exc}; start the VM, then `wanshape reapply {name}`"
+    vm_args = argparse.Namespace(direction=slot.direction, dry_run=args.dry_run,
+                                 keep_going=False, persist=False)
+    with host_lock() if not args.dry_run else contextlib.nullcontext():
+        code = _plan_and_run_vms(vm_args, profile, None, HostBackend(), [(name, iface)])
+    if code:
+        return "failed", f"{name}: reapply failed; see above"
+    if args.dry_run:
+        return "planned", f"{name}: would re-apply {profile.name} to {iface.device}"
+    return "applied", f"{name}: re-applied {profile.name} to {iface.device}"
 
 
 def _event_command(runtime: str) -> list[str]:
@@ -629,7 +775,8 @@ def _status_once(args: argparse.Namespace, compact: bool = False) -> int:
         for name in names:
             try:
                 target = resolve(name)
-                targets.append((target, _entry_for(entries, target)))
+                targets.append((target, _entry_for(entries, target)
+                                or _entry_by_name(entries, target)))
             except WanshapeError:
                 # Host-network containers, labels and VMs live in host/VM mode only.
                 if name not in host_names and name not in records:
@@ -700,6 +847,12 @@ def _status_once(args: argparse.Namespace, compact: bool = False) -> int:
         if (entry is None and args.all and not names and not (live.egress or live.ingress)
                 and target.name not in records):
             continue  # scanned and not shaped: not worth a line
+        if (entry and entry.get("name") == target.name
+                and entry.get("netns_inode") == target.netns_inode
+                and not (live.egress or live.ingress)):
+            # Restarted or recreated, and the kernel reused the namespace's inode
+            # number: the entry is for a namespace that no longer exists.
+            entry = {**entry, "netns_inode": None}
         raw_stats = stats(backend, target.iface) if not as_json and (
             live.egress or live.ingress) else None
         container_rows.append((target, entry, live, raw_stats))
@@ -726,7 +879,8 @@ def _status_once(args: argparse.Namespace, compact: bool = False) -> int:
         left = timer.remaining(slot.until)
         print(f"{slot.name}: {what} profile={slot.profile} direction={slot.direction}"
               + (f" ({left})" if left else "")
-              + (f" STALE ({slot.iface} is gone; re-apply or clear-host)" if gone else ""))
+              + (f" STALE ({slot.iface} is gone; `wanshape reapply {slot.name}` or clear-host)"
+                 if gone else ""))
         for text in raw_stats or []:
             print(text)
     for target, entry, live, raw_stats in container_rows:
@@ -741,7 +895,7 @@ def _status_once(args: argparse.Namespace, compact: bool = False) -> int:
             note = (" PENDING REAPPLY (saved with --persist; `wanshape follow` "
                     "re-applies it)")
         elif stale:
-            note = " STALE (container recreated)"
+            note = f" STALE (container recreated; `wanshape reapply {target.name}`)"
         else:
             note = " persist" if record else ""
         print(f"{target.name}: profile={profile}"
@@ -825,7 +979,8 @@ def _apply_container(prep, args: argparse.Namespace, profile: Profile,
         failed_group, error = failure
         print(f"wanshape: {target.name}: {failed_group} shaping failed: {error}", file=sys.stderr)
         if applied and args.allow_partial:
-            _save_and_report(target, profile.name, "+".join(applied), live, plan, partial=True)
+            _save_and_report(target, profile.name, "+".join(applied), live, plan, partial=True,
+                             profile=profile, iface=getattr(args, "iface", None))
             print(f"wanshape: {'+'.join(applied)} remains active; run `wanshape clear "
                   f"{target.name}`", file=sys.stderr)
         else:
@@ -852,7 +1007,8 @@ def _apply_container(prep, args: argparse.Namespace, profile: Profile,
         _rollback(target, backend, plan)
         return False
     _save_and_report(target, profile.name, args.direction, live, plan,
-                     until=timer.until(seconds) if seconds else None)
+                     until=timer.until(seconds) if seconds else None,
+                     profile=profile, iface=getattr(args, "iface", None))
     return True
 
 
@@ -947,6 +1103,11 @@ def _run_host_plans(backend, plans, args: argparse.Namespace, profile: Profile,
                           "the targets that worked)", file=sys.stderr)
                 return EXIT_ERROR
             continue
+        try:
+            reapply.remember_host(name, profile)
+        except OSError as exc:   # only `wanshape reapply` needs it
+            print(f"wanshape: {name}: could not save the settings for reapply: {exc}",
+                  file=sys.stderr)
         print(f"{name}: applied {profile.name} to {args.direction} on {plan.slot.iface}"
               + (f" {plan.slot.describe()}" if plan.slot.describe() else ""))
         done.append((name, plan))
@@ -1189,6 +1350,8 @@ def _clear_host_locked(args: argparse.Namespace, names: list[str]) -> int:
         run_plan(backend, commands)
         timer.cancel(timer.unit_name(slot.kind, slot.name))
         timer.cancel_legacy(slot.kind, slot.name)
+        with contextlib.suppress(OSError):
+            reapply.forget_host(slot.name)
         label = "VM" if slot.kind == "vm" else "host-mode"
         print(f"{slot.name}: cleared {label} shaping on {slot.iface}")
         # Later slots must see this one gone (e.g. to decide on removing clsact).
@@ -1265,6 +1428,13 @@ def _entry_for(entries: dict, target: Target) -> dict | None:
                  if e.get("netns_inode") == target.netns_inode), None)
 
 
+def _entry_by_name(entries: dict, target: Target) -> dict | None:
+    """A stale entry from before this container was recreated (same name, new ID)."""
+    found = [e for e in entries.values()
+             if e.get("name") == target.name and e.get("runtime") == target.runtime]
+    return max(found, key=lambda e: e.get("applied_at") or "", default=None)
+
+
 def _rollback(target: Target, backend, plan) -> None:
     """Undo a failed container apply: remove everything wanshape set on the target.
 
@@ -1329,7 +1499,7 @@ def _scan_running() -> list[Target]:
 
 
 def _save_and_report(target, profile_name, direction, live, plan, partial=False,
-                     until=None) -> int:
+                     until=None, profile: Profile | None = None, iface: str | None = None) -> int:
     entries = load_state()
     prior_root_qdisc = plan.prior_root_qdisc or "unknown"
     added_clsact = plan.added_clsact
@@ -1340,13 +1510,20 @@ def _save_and_report(target, profile_name, direction, live, plan, partial=False,
     for key in [k for k, e in entries.items()
                 if k != target.id and e.get("netns_inode") == target.netns_inode]:
         entries.pop(key)
+    # A stale entry for this container from before it was recreated is replaced too.
+    for key in [k for k, e in entries.items()
+                if k != target.id and e.get("name") == target.name
+                and e.get("runtime") == target.runtime
+                and e.get("netns_inode") != target.netns_inode]:
+        entries.pop(key)
     if previous and previous.get("netns_inode") == target.netns_inode:
         if live.root_handle == HANDLE:
             prior_root_qdisc = previous.get("prior_root_qdisc", prior_root_qdisc)
         if live.clsact and live.our_filter:
             added_clsact = bool(previous.get("added_clsact")) or added_clsact
     entries[target.id] = make_entry(
-        target, profile_name, direction, prior_root_qdisc, added_clsact, until
+        target, profile_name, direction, prior_root_qdisc, added_clsact, until,
+        settings=asdict(profile) if profile is not None else None, iface=iface,
     )
     save_state(entries)
     suffix = " (partial)" if partial else ""

@@ -19,6 +19,7 @@ ws() { python3 -m wanshape.cli "$@"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 mount -t tmpfs tmpfs /run
+export XDG_STATE_HOME=/run/state   # private: this mount namespace's /run
 ip link set lo up
 ip netns add peer
 ip link add h0 type veth peer name p0
@@ -207,4 +208,19 @@ print(n)')
 [ "$got" -eq 2 ] || fail "duplicate 100%: got $got echoes, expected 2"
 ws clear-host dup > /dev/null
 echo "ok   --duplicate 100% doubles the packets"
+
+# reapply (#32): a host-mode target whose interface went away is not guessed at.
+ip link add wsdummy0 type dummy
+ip link set wsdummy0 up
+ws apply-host gone --ports 5060 --iface wsdummy0 --delay 20ms > /dev/null
+ip link del wsdummy0
+ws status | grep -q "gone: .*STALE (wsdummy0 is gone; .wanshape reapply gone." \
+    || fail "status does not point at reapply"
+set +e; ws reapply gone > /dev/null 2> "$XDG_STATE_HOME/reapply.log"; code=$?; set -e
+[ "$code" -eq 1 ] || fail "reapply of a host target on a missing interface exited $code"
+grep -q "apply-host gone --ports 5060 --iface wsdummy0 --delay 20ms" \
+    "$XDG_STATE_HOME/reapply.log" || { cat "$XDG_STATE_HOME/reapply.log"; fail "no command given"; }
+ws clear-host gone > /dev/null
+grep -q '"gone"' "$XDG_STATE_HOME/wanshape/host-settings.json" && fail "clear-host kept the settings"
+echo "ok   reapply refuses a host target whose interface is gone, with the command"
 echo "PASS"

@@ -61,7 +61,7 @@ Host and VM targets come first (in slot order), then containers. Every record ha
 | `device` | string or null | VM only: the tap/macvtap device (same as `interface`). |
 | `netns_inode` | integer or null | Container: inode of its current network namespace. |
 | `active` | boolean | Shaping is in place right now. |
-| `stale` | boolean | The state no longer matches the target: the container was recreated (new namespace), or a host/VM target's interface is gone (for a VM, usually a restart). |
+| `stale` | boolean | The state no longer matches the target: the container was recreated (new namespace), or a host/VM target's interface is gone (for a VM, usually a restart). A known container whose namespace has no wanshape shaping (the kernel reused the inode) is stale too. `wanshape reapply NAME` restores it. |
 | `persist` | boolean | Container: saved with `apply --persist`, so `wanshape follow` re-applies it after a restart. VM: recorded with `apply-vm --persist` (when the VM file is readable). |
 | `state` | `"active"`, `"stale"`, `"pending"` or `"unshaped"` | One-word summary: `stale` wins over `active`; `unshaped` means a known container with no wanshape qdiscs. `pending` is a `persist` container that isn't shaped right now (restarted, or not running) and will be re-applied. |
 | `shaping.egress` / `shaping.ingress` | boolean | Which directions are live. Container: read from its qdiscs. Host/VM: from the recorded direction while the interface exists. |

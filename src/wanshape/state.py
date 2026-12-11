@@ -40,11 +40,15 @@ def save_state(entries: dict[str, dict]) -> None:
 
 
 def make_entry(target, profile_name: str, direction: str, prior_qdisc: str,
-               added_clsact: bool, until: int | None = None) -> dict:
+               added_clsact: bool, until: int | None = None, settings: dict | None = None,
+               iface: str | None = None) -> dict:
     return {
         "id": target.id,
         "name": target.name,
         "runtime": target.runtime,
+        "image": getattr(target, "image", "") or None,   # to recognise a recreated container
+        "iface": iface,         # an explicit --iface, for `wanshape reapply`
+        "settings": settings,   # the resolved profile, so `wanshape reapply` needn't guess
         "netns_inode": target.netns_inode,
         "profile": profile_name,
         "direction": direction,
