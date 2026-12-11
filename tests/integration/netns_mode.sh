@@ -20,7 +20,9 @@ cleanup() {
     # Dependents first: ws-it-s shares ws-it-a's network namespace.
     podman rm -f -t 0 ws-it-s ws-it-q1 ws-it-q2 > /dev/null 2>&1 || true
     podman pod rm -f ws-it-pod > /dev/null 2>&1 || true
-    podman rm -f -t 0 ws-it-a ws-it-b ws-it-p ws-it-k > /dev/null 2>&1 || true
+    podman rm -f -t 0 ws-it-a ws-it-b ws-it-p ws-it-k ws-it-r > /dev/null 2>&1 || true
+    podman rmi -f ws-it-img2 > /dev/null 2>&1 || true
+    [ -n "${FOLLOW:-}" ] && kill "$FOLLOW" 2> /dev/null || true
     podman network rm ws-it > /dev/null 2>&1 || true
     [ -n "${ECHO:-}" ] && kill "$ECHO" 2> /dev/null || true
     rm -rf "$STATE"
@@ -188,6 +190,69 @@ expect "baseline" ws-it-k "$A_IP" 9999 0 10
 ws apply ws-it-k --delay 40ms --direction egress > /dev/null
 expect "40 ms egress" ws-it-k "$A_IP" 9999 35 70
 ws clear ws-it-k > /dev/null
+
+echo "# --persist: re-apply after a restart (#27)"
+run ws-it-r --network ws-it
+r_ip() { podman inspect ws-it-r --format '{{(index .NetworkSettings.Networks "ws-it").IPAddress}}'; }
+R_IP=$(r_ip)
+ws apply ws-it-r --delay 40ms --persist > /dev/null
+expect "persisted 40 ms each way" ws-it-b "$R_IP" 9999 75 115
+podman restart -t 0 ws-it-r > /dev/null
+R_IP=$(r_ip)
+expect "a restart loses the shaping" ws-it-b "$R_IP" 9999 0 10
+ws status ws-it-r | grep -q "PENDING REAPPLY" || fail "status does not show the restart as pending"
+ws status --json ws-it-r | python3 -c '
+import json, sys
+r, = json.load(sys.stdin)["targets"]
+assert r["state"] == "pending" and r["persist"] and not r["active"], r
+' || fail "status --json does not show pending"
+echo "ok   status shows the restarted container as pending"
+ws follow --once > /dev/null || fail "follow --once failed"
+expect "follow --once re-applied" ws-it-b "$R_IP" 9999 75 115
+ws status ws-it-r | grep -q "egress=on ingress=on persist" || fail "status after re-apply"
+ws status ws-it-b | grep -q "egress=off ingress=off" || fail "re-apply touched another container"
+ws follow --once > /dev/null || fail "a second follow --once failed"
+[ "$(podman exec ws-it-r true; ws status --json ws-it-r | python3 -c '
+import json, sys; print(json.load(sys.stdin)["targets"][0]["state"])')" = active ] \
+    || fail "a second follow --once changed something"
+echo "ok   follow --once re-applies only the persisted container, once"
+
+python3 -m wanshape.cli follow --runtime podman > "$STATE/follow.log" 2>&1 &
+FOLLOW=$!
+sleep 2   # let `podman events` subscribe
+podman restart -t 0 ws-it-r > /dev/null
+R_IP=$(r_ip)
+for _ in $(seq 20); do
+    ws status ws-it-r | grep -q "egress=on ingress=on persist" && break; sleep 0.5
+done
+ws status ws-it-r | grep -q "egress=on ingress=on persist" \
+    || { cat "$STATE/follow.log"; fail "follow did not re-apply after a restart"; }
+expect "follow re-applied on the start event" ws-it-b "$R_IP" 9999 75 115
+kill -TERM "$FOLLOW"; set +e; wait "$FOLLOW"; code=$?; set -e; FOLLOW=
+[ "$code" -eq 0 ] || { cat "$STATE/follow.log"; fail "follow exited $code on SIGTERM"; }
+grep -q "ws-it-r: re-applied" "$STATE/follow.log" || fail "follow did not log the re-apply"
+echo "ok   follow re-applies when the container starts, and stops cleanly"
+
+# Same name, different image: refuse rather than shape something else.
+podman commit -q ws-it-b ws-it-img2 > /dev/null
+podman rm -f -t 0 ws-it-r > /dev/null
+podman run -d --init --name ws-it-r --network ws-it ws-it-img2 python3 -c "$ECHO_PY" 9999 > /dev/null
+R_IP=$(r_ip)
+set +e; ws follow --once > /dev/null 2> "$STATE/refused.log"; code=$?; set -e
+[ "$code" -eq 1 ] || fail "follow --once with a different image exited $code, expected 1"
+grep -q "now runs image" "$STATE/refused.log" || fail "no clear reason for the refusal"
+expect "different image left unshaped" ws-it-b "$R_IP" 9999 0 10
+echo "ok   a container with a different image is refused"
+ws forget ws-it-r > /dev/null
+ws status --json ws-it-r | python3 -c '
+import json, sys
+r, = json.load(sys.stdin)["targets"]
+assert not r["persist"] and r["state"] == "unshaped", r
+' || fail "forget left the record"
+ws apply ws-it-r --delay 10ms --persist > /dev/null
+ws clear ws-it-r > /dev/null
+grep -q ws-it-r "$STATE/wanshape/persist.json" && fail "clear left the record"
+echo "ok   forget and clear remove the saved settings"
 
 echo "# refusals"
 set +e

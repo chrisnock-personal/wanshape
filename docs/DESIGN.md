@@ -15,8 +15,8 @@ wanshape applies netem/tc WAN impairments (delay, jitter, loss, duplication, cor
 
 **Non-goals**
 - macOS, Windows, Docker Desktop, Kubernetes.
-- Shaping that survives a target being recreated (a new network namespace or tap device); `status` reports it stale. Re-applying after a VM restart is issue #3.
-- A daemon or API. Timers (`--duration`) use systemd, not a wanshape process.
+- Shaping that survives a target being recreated (a new network namespace or tap device) by default; `status` reports it stale. Re-applying is opt-in: `apply-vm --persist` with the libvirt hook (#3), and `apply --persist` with `wanshape follow` for containers (#27).
+- A required daemon or API. Timers (`--duration`) use systemd, not a wanshape process. `wanshape follow` is the one long-running command, and only for containers saved with `--persist`, since container runtimes have no start hook.
 
 ## 2. Constraints that shape the design
 

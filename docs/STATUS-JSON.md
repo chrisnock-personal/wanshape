@@ -29,6 +29,7 @@
       "netns_inode": null,
       "active": true,
       "stale": false,
+      "persist": false,
       "state": "active",
       "shaping": {"egress": true, "ingress": true},
       "ports": ["5060", "10000-10010"],
@@ -61,7 +62,8 @@ Host and VM targets come first (in slot order), then containers. Every record ha
 | `netns_inode` | integer or null | Container: inode of its current network namespace. |
 | `active` | boolean | Shaping is in place right now. |
 | `stale` | boolean | The state no longer matches the target: the container was recreated (new namespace), or a host/VM target's interface is gone (for a VM, usually a restart). |
-| `state` | `"active"`, `"stale"` or `"unshaped"` | One-word summary: `stale` wins over `active`; `unshaped` means a known container with no wanshape qdiscs. |
+| `persist` | boolean | Container: saved with `apply --persist`, so `wanshape follow` re-applies it after a restart. VM: recorded with `apply-vm --persist` (when the VM file is readable). |
+| `state` | `"active"`, `"stale"`, `"pending"` or `"unshaped"` | One-word summary: `stale` wins over `active`; `unshaped` means a known container with no wanshape qdiscs. `pending` is a `persist` container that isn't shaped right now (restarted, or not running) and will be re-applied. |
 | `shaping.egress` / `shaping.ingress` | boolean | Which directions are live. Container: read from its qdiscs. Host/VM: from the recorded direction while the interface exists. |
 | `ports` | list of strings | Host mode: local ports or ranges matched (`"5060"`, `"10000-10010"`). Empty for containers and VMs. |
 | `remote_ports` | list of strings | Host mode: remote ports matched. |
@@ -69,9 +71,11 @@ Host and VM targets come first (in slot order), then containers. Every record ha
 | `until` | integer or null | Epoch seconds when a `--duration` timer clears the shaping. |
 | `ifbs.egress` / `ifbs.ingress` | string or null | IFB devices wanshape uses. Host/VM: `wsh<N>up` and `wsh<N>dn`. Container: `wanshape0` inside the namespace when ingress is shaped. |
 
+A saved (`--persist`) container that isn't running is still listed, with `"state": "pending"`, `"active": false`, its saved `profile`, `direction` and `id`, and `null` for what only a running container has (`network_mode`, `netns_inode`). Naming it doesn't exit 1.
+
 ## After `clear`
 
-- `clear <container>` removes the qdiscs and the state entry, so the container drops out of `status --json` and `status --all --json`. Naming it (`status --json web`) still reports it, as `"state": "unshaped"`, `"active": false`, `"profile": "unknown"`.
+- `clear <container>` removes the qdiscs, the state entry and any `--persist` record, so the container drops out of `status --json` and `status --all --json`. Naming it (`status --json web`) still reports it, as `"state": "unshaped"`, `"active": false`, `"profile": "unknown"`.
 - A container whose qdiscs were removed some other way, but which is still in the state file, is listed as `"unshaped"` too.
 - `clear-host` / `clear-vm` remove the target's slot, so it no longer appears in `targets`. Naming it then (`status --json sip`) exits 1 with a message on stderr, unless it is a running container.
 

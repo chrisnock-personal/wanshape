@@ -161,6 +161,42 @@ Containers in a Podman pod, or started with `--network container:X`, share one n
 
 With pasta (rootless Podman's default network), connections from the host to a published port on `127.0.0.1` skip the container's interface and are **not shaped**. Reach the container on a non-loopback address.
 
+### Keeping shaping across container restarts: `--persist` and `follow`
+
+A restart gives a container a new network namespace, so its shaping is lost. To get it back automatically, opt in per container:
+
+```sh
+wanshape apply my-container --profile 3g --persist   # shape now, and remember the settings
+wanshape follow                                      # re-apply whenever a saved container starts
+wanshape follow --once                               # or: re-apply what's pending now, then exit
+wanshape forget my-container                         # stop re-applying; current shaping stays
+wanshape clear my-container                          # clear now and forget the settings
+```
+
+`--persist` saves the resolved settings (the profile itself, not just its name) in `~/.local/state/wanshape/persist.json`, apart from the state file, so `status --prune` doesn't drop them. Containers don't have a start hook like libvirt's, so `wanshape follow` listens to `podman events` and/or `docker events` and re-applies a saved container when it starts. Anything already restarted is handled when `follow` starts. Only saved containers are touched. Ctrl-C or SIGTERM stops it cleanly. To make it automatic, run it as a systemd user service (for rootless Podman; use the system's systemd and root for Docker or rootful Podman):
+
+```ini
+# ~/.config/systemd/user/wanshape-follow.service
+[Unit]
+Description=wanshape: re-apply --persist container shaping after restarts
+
+[Service]
+ExecStart=/path/to/wanshape follow
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+```sh
+systemctl --user daemon-reload && systemctl --user enable --now wanshape-follow
+journalctl --user -u wanshape-follow     # what it re-applied, or why it refused
+```
+
+`status` shows a saved container as `persist` while it's shaped, and as `PENDING REAPPLY` after a restart until it's re-applied (also when it isn't running); `status --json` gives `"persist": true` and `"state": "pending"`.
+
+wanshape re-applies only when it's safe. It refuses, with the reason on stderr (and exit 1 from `follow --once`), when the container with that name now runs a **different image**, uses host networking, matches several containers, or has another tool's qdisc on its interface. A recreated container (new ID, same name and image, as `docker compose up` does) is re-applied. To accept a new image, apply again with `--persist`. `--persist` can't be combined with `--duration`. Applying again without `--persist` keeps the old saved settings and says so; add `--persist` to replace them, or `forget` them.
+
 ## Host mode: `apply-host`
 
 A host-network container has no network namespace of its own, so wanshape picks out its traffic on a host interface by **local port**: packets leaving from those ports and packets arriving to them, UDP and TCP, IPv4 and IPv6. Other traffic on the interface is not delayed or queued differently, and the interface's root qdisc is not touched.
@@ -254,7 +290,7 @@ Read the limits before you rely on it:
 ## Limitations
 
 - A rootful container (Docker, or rootful Podman) needs root (`sudo`). A sidecar-container backend for docker-group users without sudo was designed but isn't planned: with root, wanshape already shapes rootful containers directly.
-- Shaping is lost when a container restarts (its network namespace goes away). `status` reports such entries as stale.
+- Shaping is lost when a container restarts (its network namespace goes away). `status` reports such entries as stale; `apply --persist` with `wanshape follow` re-applies it ([above](#keeping-shaping-across-container-restarts---persist-and-follow)).
 - Loss on outgoing traffic behaves like real network loss for both TCP and UDP: measured, TCP retransmitted about as much as with the same loss at the receiver, and UDP lost about the configured share ([measurement](docs/SPIKE-RESULTS.md#loss-on-the-way-out-tcp-and-udp--laptop-2026-11-25)).
 
 ## Tests

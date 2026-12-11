@@ -13,25 +13,37 @@ from .target import Target
 SCHEMA_VERSION = 1
 
 
-def container_record(target: Target, entry: dict | None, live: LiveState) -> dict:
+def _container_state(active: bool, stale: bool, persisted: bool) -> str:
+    if persisted and (stale or not active):
+        return "pending"    # a --persist record waits to be re-applied
+    if stale:
+        return "stale"
+    return "active" if active else "unshaped"
+
+
+def container_record(target: Target, entry: dict | None, live: LiveState,
+                     persisted: bool = False, record: dict | None = None) -> dict:
     stale = bool(entry and entry.get("netns_inode") != target.netns_inode)
     egress = bool(live.egress)
     ingress = bool(live.ingress)
     active = egress or ingress
+    saved = record or {}
     return {
         "id": target.id,
         "name": target.name,
         "mode": "container",
         "runtime": target.runtime,
         "network_mode": target.network_mode,
-        "profile": (entry or {}).get("profile", "unknown"),
-        "direction": (entry or {}).get("direction"),
+        "profile": (entry or {}).get("profile")
+        or (saved.get("profile") or {}).get("name") or "unknown",
+        "direction": (entry or {}).get("direction") or saved.get("direction"),
         "interface": target.iface,
         "device": None,
         "netns_inode": target.netns_inode,
         "active": active,
         "stale": stale,
-        "state": "stale" if stale else "active" if active else "unshaped",
+        "persist": persisted,
+        "state": _container_state(active, stale, persisted),
         "shaping": {"egress": egress, "ingress": ingress},
         "ports": [],
         "remote_ports": [],
@@ -41,7 +53,33 @@ def container_record(target: Target, entry: dict | None, live: LiveState) -> dic
     }
 
 
-def host_record(slot: HostSlot, gone: bool) -> dict:
+def pending_record(record: dict) -> dict:
+    """A --persist container that isn't running: re-applied when it starts."""
+    return {
+        "id": record.get("id") or record["name"],
+        "name": record["name"],
+        "mode": "container",
+        "runtime": record.get("runtime"),
+        "network_mode": None,
+        "profile": (record.get("profile") or {}).get("name", "unknown"),
+        "direction": record.get("direction"),
+        "interface": record.get("iface"),
+        "device": None,
+        "netns_inode": None,
+        "active": False,
+        "stale": False,
+        "persist": True,
+        "state": "pending",
+        "shaping": {"egress": False, "ingress": False},
+        "ports": [],
+        "remote_ports": [],
+        "peer": None,
+        "until": None,
+        "ifbs": {"egress": None, "ingress": None},
+    }
+
+
+def host_record(slot: HostSlot, gone: bool, persisted: bool = False) -> dict:
     active = not gone
     return {
         "id": slot.name,
@@ -56,6 +94,7 @@ def host_record(slot: HostSlot, gone: bool) -> dict:
         "netns_inode": None,
         "active": active,
         "stale": gone,
+        "persist": persisted,
         "state": "stale" if gone else "active",
         "shaping": {
             "egress": active and slot.direction in ("egress", "both"),
