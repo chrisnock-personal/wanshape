@@ -102,7 +102,7 @@ The device comes from `virsh domiflist` and must carry the VM's MAC (`fe:` + the
 
 - Resolve, plan and validate **every** target in a command before changing anything; with several targets, undo the ones done if a later one fails (unless `--keep-going`).
 - Re-check the namespace inode before each change.
-- Host and VM changes (apply, clear, the libvirt hook) hold a lock (`/run/wanshape/lock`, in a root-owned 0700 directory), so two runs can't plan against the same free slot. The libvirt hook waits at most 30 s for it, and only for VMs and operations it acts on.
+- Host and VM changes (apply, clear, the libvirt hook) hold a lock (`/run/wanshape/lock`, in a root-owned 0700 directory), so two runs can't plan against the same free slot. A `--sudo` run takes the same lock through `sudo flock` (util-linux). The libvirt hook waits at most 30 s for it, and only for VMs and operations it acts on.
 - A failed apply undoes only what that run created, never a device or filter that was already there.
 - Never replace another tool's root qdisc, `clsact` filters or IFB without `--force` (container mode); never touch another tool's filters in host or VM mode.
 - Roll back a failed apply.
@@ -122,7 +122,7 @@ The device comes from `virsh domiflist` and must carry the VM's MAC (`fe:` + the
 
 ## 9. Open work
 
-Tracked as GitHub issues: measuring the delay on a VM's new device after a real restart with the libvirt hook (#3; the re-apply itself was confirmed on libvirt in WSL2; [verification checklist](VM-HOOK-VERIFICATION.md)), PyPI publishing (#14). Decided against: the sidecar backend (#4), since root already covers rootful runtimes. Macvtap VMs (#1), VM-to-VM traffic (#2), `--duration` as root (#5) and Docker (#4, in CI) are done and measured.
+Tracked as GitHub issues: PyPI publishing (#29). The libvirt hook (#3) is verified on a real restart with the delay measured (#28, [verification checklist](VM-HOOK-VERIFICATION.md)). Decided against: the sidecar backend (#4), since root already covers rootful runtimes. Macvtap VMs (#1), VM-to-VM traffic (#2), `--duration` as root (#5) and Docker (#4, in CI) are done and measured.
 
 ## 10. Revision history
 

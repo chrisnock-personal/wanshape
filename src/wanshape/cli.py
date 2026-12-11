@@ -199,12 +199,13 @@ def _add_profile_args(parser: argparse.ArgumentParser) -> None:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--profile", help="named profile")
     mode.add_argument("--delay", help="inline profile: one-way delay, e.g. 150ms")
-    parser.add_argument("--jitter", help="delay variation, e.g. 30ms")
+    parser.add_argument("--jitter", help="inline profile: delay variation, e.g. 30ms")
     parser.add_argument("--distribution", choices=("uniform", "normal", "pareto", "paretonormal"),
                         help="jitter distribution (inline profile)")
-    parser.add_argument("--loss", help="random loss percentage, e.g. 1%%")
-    parser.add_argument("--loss-model", help="bursty loss, e.g. gemodel:1%%,25%%,100%%,0%%")
-    parser.add_argument("--rate", help="bandwidth cap, e.g. 768kbit")
+    parser.add_argument("--loss", help="inline profile: random loss percentage, e.g. 1%%")
+    parser.add_argument("--loss-model",
+                        help="inline profile: bursty loss, e.g. gemodel:1%%,25%%,100%%,0%%")
+    parser.add_argument("--rate", help="inline profile: bandwidth cap, e.g. 768kbit")
     extra = parser.add_argument_group("more netem options (inline profile)")
     extra.add_argument("--delay-correlation", metavar="PCT",
                        help="how much each delay depends on the last, e.g. 25%%")
@@ -220,7 +221,8 @@ def _add_profile_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--direction", choices=("egress", "ingress", "both"), default="both",
                         help="egress = upload from the target, ingress = download")
     parser.add_argument("--no-reorder", action="store_true",
-                        help="attach pfifo under netem to prevent jitter reordering")
+                        help="attach pfifo under netem to prevent jitter reordering "
+                        "(also overrides a profile's reorder_on_jitter)")
     parser.add_argument("--rate-mode", choices=("netem", "accurate"),
                         help="accurate: HTB enforces --rate, netem adds the rest "
                         "(steadier than netem's own rate); also overrides a profile's")
@@ -446,8 +448,11 @@ def _reapply_persisted(record: dict, dry_run: bool = False) -> tuple[str, str]:
     if problem:
         return "refused", (f"{problem}; not re-applying. Apply it again with --persist, "
                            f"or `wanshape forget {name}`")
-    backend = get_backend(target)
-    live = inspect_live(backend, target.iface)
+    try:
+        backend = get_backend(target)
+        live = inspect_live(backend, target.iface)
+    except WanshapeError as exc:   # e.g. a saved --iface the container no longer has (#40)
+        return "failed", f"{name}: cannot inspect {target.iface}: {exc}; not re-applying"
     if live.egress or live.ingress:
         entry = _entry_for(load_state(), target)
         if entry is not None and entry.get("netns_inode") == target.netns_inode:
@@ -476,13 +481,21 @@ def _reapply_persisted(record: dict, dry_run: bool = False) -> tuple[str, str]:
     return "applied", f"{name}: re-applied {profile.name} to {record['direction']}"
 
 
+def _guarded(name: str, step) -> tuple[str, str]:
+    """Run one record's re-apply step; an error in it fails that record only (#40)."""
+    try:
+        return step()
+    except (WanshapeError, KeyError, TypeError, ValueError) as exc:
+        return "failed", f"{name}: {exc}; skipped"
+
+
 def _reapply_pending(names: list[str] | None = None) -> int:
     """One pass over the --persist records; EXIT_ERROR if any was refused or failed."""
     code = 0
     for name, record in sorted(persist.load().items()):
         if names is not None and name not in names:
             continue
-        outcome, message = _reapply_persisted(record)
+        outcome, message = _guarded(name, lambda r=record: _reapply_persisted(r))
         if outcome in ("refused", "failed"):
             print(f"wanshape: {message}", file=sys.stderr)
             code = EXIT_ERROR
@@ -507,15 +520,18 @@ def _reapply(args: argparse.Namespace) -> int:
     outcomes: list[str] = []
     for name in wanted:
         if name in slots:
-            outcome, message = _reapply_slot(slots[name], host_live, args)
+            outcome, message = _guarded(name, lambda n=name: _reapply_slot(slots[n], host_live,
+                                                                           args))
         elif name in records:
-            outcome, message = _reapply_persisted(records[name], args.dry_run)
+            outcome, message = _guarded(
+                name, lambda n=name: _reapply_persisted(records[n], args.dry_run))
             if outcome == "waiting":
                 outcome, message = "refused", (
                     f"{name}: not running; start it first (`wanshape follow` re-applies "
                     "its saved settings when it starts)")
         elif name in by_name:
-            outcome, message = _reapply_container(name, by_name[name], args.dry_run)
+            outcome, message = _guarded(
+                name, lambda n=name: _reapply_container(n, by_name[n], args.dry_run))
         else:
             outcome, message = "refused", f"{name}: no wanshape target by that name"
         outcomes.append(outcome)
@@ -548,8 +564,11 @@ def _reapply_container(name: str, group: list[dict], dry_run: bool) -> tuple[str
             return "refused", f"{name}: {exc}; not reapplying"
         return "refused", (f"{name}: not running; start it, then `wanshape reapply {name}` "
                            f"(or forget it: `wanshape status --prune`)")
-    backend = get_backend(target)
-    live = inspect_live(backend, target.iface)
+    try:
+        backend = get_backend(target)
+        live = inspect_live(backend, target.iface)
+    except WanshapeError as exc:   # one bad entry must not stop `reapply --all` (#40)
+        return "failed", f"{name}: cannot inspect {target.iface}: {exc}; not reapplying"
     shaped = live.egress or live.ingress
     # The kernel can reuse a namespace's inode number: only live shaping is proof.
     if shaped and any(e.get("netns_inode") == target.netns_inode for e in group):
@@ -1404,12 +1423,27 @@ def _profile_from_args(args: argparse.Namespace) -> Profile:
     return profile
 
 
+# Inline netem settings: they build a profile, so they can't be mixed with --profile (#41).
+_INLINE_ONLY = ("jitter", "distribution", "loss", "loss_model", "rate", "delay_correlation",
+                "reorder", "duplicate", "corrupt", "slot", "seed", "raw_netem")
+
+
 def _base_profile(args: argparse.Namespace) -> Profile:
     if args.profile:
+        mixed = [f"--{name.replace('_', '-')}" for name in _INLINE_ONLY
+                 if getattr(args, name, None) is not None]
+        if mixed:
+            raise WanshapeError(
+                f"{', '.join(mixed)} can't be combined with --profile {args.profile}: "
+                "use --delay and inline options, or a profile in profiles.toml "
+                "(`wanshape list` shows the built-in ones)")
         profiles = load_profiles()
         if args.profile not in profiles:
             _unknown(args.profile)
-        return profiles[args.profile]
+        profile = profiles[args.profile]
+        if getattr(args, "no_reorder", False):   # a switch, applied on top like --rate-mode
+            profile.reorder_on_jitter = False
+        return profile
     # CLI form is gemodel:P,R,1-H,1-K; the profile form is "gemodel P R 1-H 1-K".
     loss_model = (
         " ".join(args.loss_model.replace(":", ",").split(",")).strip()

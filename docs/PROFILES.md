@@ -44,7 +44,7 @@ netem accepts `loss P CORRELATION`, but on the kernels tested it drops far fewer
 
 **Delay is one-way and applies in each direction**, so `3g` adds about 300 ms to a round trip. "Up" (egress) is traffic from the target; "down" (ingress) is traffic to it. With jitter, netem reorders packets unless the profile says otherwise or you pass `--no-reorder`.
 
-Instead of a profile, give the settings inline: `--delay 150ms [--jitter 30ms] [--distribution normal] [--loss 1% | --loss-model gemodel:1%,25%,100%,0%] [--rate 768kbit]`. Inline settings apply to both directions.
+Instead of a profile, give the settings inline: `--delay 150ms [--jitter 30ms] [--distribution normal] [--loss 1% | --loss-model gemodel:1%,25%,100%,0%] [--rate 768kbit]`. Inline settings apply to both directions. They can't be mixed with `--profile`: wanshape refuses rather than ignore them. Only `--no-reorder` and `--rate-mode` work on top of a profile.
 
 More netem options, as CLI flags (inline settings) or profile fields:
 

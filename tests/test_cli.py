@@ -107,6 +107,41 @@ class CliLossModelTests(unittest.TestCase):
             cli._profile_from_args(args(loss_model="gemodel:lots"))
 
 
+class CliProfileMixTests(unittest.TestCase):
+    """#41: inline netem options next to --profile used to be dropped silently."""
+
+    def test_inline_options_with_a_profile_are_refused(self):
+        for option, value in (("jitter", "1ms"), ("loss", "50%"), ("rate", "1mbit"),
+                              ("loss_model", "gemodel:1%,25%,100%,0%"),
+                              ("distribution", "normal"), ("raw_netem", "ecn"),
+                              ("duplicate", "1%"), ("seed", "7")):
+            with self.subTest(option=option), self.assertRaises(cli.WanshapeError) as ctx:
+                cli._profile_from_args(args(profile="3g", delay=None, **{option: value}))
+            self.assertIn(f"--{option.replace('_', '-')}", str(ctx.exception))
+            self.assertIn("--profile 3g", str(ctx.exception))
+
+    def test_all_mixed_options_are_named(self):
+        with self.assertRaises(cli.WanshapeError) as ctx:
+            cli._profile_from_args(args(profile="3g", delay=None, jitter="1ms", loss="50%"))
+        self.assertIn("--jitter, --loss can't be combined", str(ctx.exception))
+
+    def test_no_reorder_and_rate_mode_apply_on_top_of_a_profile(self):
+        plain = cli._profile_from_args(args(profile="3g", delay=None))
+        self.assertTrue(plain.reorder_on_jitter)
+        tuned = cli._profile_from_args(args(profile="3g", delay=None, no_reorder=True,
+                                            rate_mode="accurate"))
+        self.assertFalse(tuned.reorder_on_jitter)
+        self.assertEqual(tuned.rate_mode, "accurate")
+        self.assertEqual(tuned.up.loss, plain.up.loss)
+
+    def test_parsed_command_line_refuses_the_mix(self):
+        parsed = cli._parser().parse_args(
+            ["apply-host", "lbl", "--ports", "5060", "--profile", "3g", "--jitter", "1ms",
+             "--loss", "50%", "--no-reorder", "--dry-run"])
+        with self.assertRaises(cli.WanshapeError):
+            cli._profile_from_args(parsed)
+
+
 class CliReapplyTests(unittest.TestCase):
     """A second apply over our own shaping must keep what the first one recorded."""
 

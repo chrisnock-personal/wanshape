@@ -305,6 +305,11 @@ class Direction:
             raise ProfileError(f"{label}: seed must be a whole number")
         if self.raw is not None and not str(self.raw).strip():
             raise ProfileError(f"{label}: raw is empty")
+        if self.raw is not None:
+            try:
+                shlex.split(str(self.raw))
+            except ValueError as exc:   # e.g. "No closing quotation" (#44)
+                raise ProfileError(f"{label}: invalid raw netem {self.raw!r}: {exc}") from None
 
     def netem_args(self, include_rate: bool = True) -> list[str]:
         args: list[str] = []
@@ -384,6 +389,14 @@ def _direction_from(label: str, raw: dict) -> Direction:
 _PROFILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")   # used with fullmatch
 
 
+def _boolean(name: str, key: str, value: object) -> bool:
+    """A TOML true/false; a string such as "false" would otherwise count as true (#44)."""
+    if not isinstance(value, bool):
+        raise ProfileError(f"{name}: {key} must be true or false (without quotes), "
+                           f"got {value!r}")
+    return value
+
+
 def _profile_from(name: str, raw: dict) -> Profile:
     if not isinstance(raw, dict):
         raise ProfileError(f"{name}: expected a table of settings, got {type(raw).__name__}")
@@ -395,7 +408,7 @@ def _profile_from(name: str, raw: dict) -> Profile:
     return Profile(
         name=name,
         description=str(raw.get("description", "")),
-        reorder_on_jitter=bool(raw.get("reorder_on_jitter", True)),
+        reorder_on_jitter=_boolean(name, "reorder_on_jitter", raw.get("reorder_on_jitter", True)),
         rate_mode=str(raw.get("rate_mode", "netem")),
         up=_direction_from(f"{name}.up", raw.get("up", {})),
         down=_direction_from(f"{name}.down", raw.get("down", {})),

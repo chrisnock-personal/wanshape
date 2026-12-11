@@ -1,10 +1,12 @@
 # VM hook verification: live libvirt restart
 
-> **Not verified yet.** The code is in place (`apply-vm --persist`, the
-> `/etc/libvirt/hooks/qemu.d/wanshape` hook, `install-vm-hook` /
-> `uninstall-vm-hook`), but the real-libvirt restart test with delay
-> measurement is **still pending**. This is a checklist for that test, not a
-> report of results. Issue #3 stays open until the evidence below is attached.
+> **Verified on 2026-12-11** ([#28](https://github.com/chrisnock-personal/wanshape/issues/28#issuecomment-7632659666)).
+> On a fresh Ubuntu 24.04 VM with the `transatlantic` profile (32 ms one way),
+> `virsh destroy` + `virsh start` moved the VM from vnet1 to vnet2 and the hook
+> re-applied the shaping there: round trip 65.1 ms on average before and after,
+> `status` not STALE, and no errors in `journalctl -t wanshape-vm-hook`.
+> `virsh reboot` keeps the same tap, so the hook doesn't run and the shaping
+> stays. The checklist below is kept for re-runs.
 
 The hook re-applies the persisted setting when libvirt starts a VM. It reads the
 new tap from the domain XML passed on stdin (never `virsh`, which can deadlock

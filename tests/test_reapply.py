@@ -9,7 +9,7 @@ from unittest import mock
 from tests.fakes import FakeBackend
 from tests.test_persist import StateDir, container, live
 from wanshape import cli, persist, reapply
-from wanshape.errors import ConflictError, WanshapeError
+from wanshape.errors import CommandError, ConflictError, WanshapeError
 from wanshape.host import HostLive, HostSlot, IfaceState, parse_ports
 from wanshape.profiles import Direction, Profile, load_profiles
 from wanshape.state import load_state, make_entry, save_state
@@ -179,6 +179,33 @@ class ReapplyContainerTests(StateDir):
                 mock.patch("sys.stderr", new_callable=io.StringIO) as err:
             code = cli._reapply(args)
         return code, apply, plan, out.getvalue(), err.getvalue()
+
+    def test_all_carries_on_after_an_entry_that_cannot_be_inspected(self):
+        # #40: one entry whose interface is gone must not stop the others.
+        entries = {"a1": self.entry(id="a1", name="a", netns_inode=1),
+                   "b1": self.entry(id="b1", name="b", netns_inode=2, iface="eth9"),
+                   "c1": self.entry(id="c1", name="c", netns_inode=3)}
+
+        def resolved(name, _runtime, iface):
+            return container(name=name, id=name + "1", netns_inode=99, iface=iface or "eth0")
+
+        def inspect(_backend, iface):
+            if iface == "eth9":
+                raise CommandError(["tc"], 1, 'Cannot find device "eth9"')
+            return live()
+        with mock.patch.object(cli, "inspect_live", side_effect=inspect):
+            save_state(entries)
+            with mock.patch.object(cli, "resolve", side_effect=resolved), \
+                    mock.patch.object(cli, "get_backend", return_value=FakeBackend()), \
+                    mock.patch.object(cli, "build_apply_plan", return_value="plan"), \
+                    mock.patch.object(cli, "inspect_host", return_value=HostLive()), \
+                    mock.patch.object(cli, "_apply_container", return_value=True) as apply, \
+                    mock.patch("sys.stdout", new_callable=io.StringIO), \
+                    mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+                code = cli._reapply(ns(all=True))
+        self.assertEqual(code, cli.EXIT_ERROR)
+        self.assertEqual([c.args[0][0].name for c in apply.call_args_list], ["a", "c"])
+        self.assertIn('b: cannot inspect eth9', err.getvalue())
 
     def test_needs_names_or_all(self):
         for args in (ns(), ns("test", all=True)):
