@@ -673,17 +673,17 @@ def _follow(args: argparse.Namespace, popen=subprocess.Popen) -> int:
             try:
                 proc = popen(_event_command(runtime), stdout=subprocess.PIPE, text=True)
             except OSError as exc:
-                lines.put((runtime, None, f"cannot follow {runtime} events: {exc}"))
+                lines.put((runtime, None, f"cannot follow {runtime} events: {exc}", True))
                 return
             procs.append(proc)
             for line in proc.stdout:
-                lines.put((runtime, line, None))
+                lines.put((runtime, line, None, False))
                 delay = 1
             proc.wait()
             if stop.is_set():
                 return
             lines.put((runtime, None, f"{runtime} events exited ({proc.returncode}); "
-                                      f"restarting in {delay}s"))
+                                      f"restarting in {delay}s", False))
             stop.wait(delay)
             delay = min(delay * 2, 60)
 
@@ -692,11 +692,18 @@ def _follow(args: argparse.Namespace, popen=subprocess.Popen) -> int:
     sys.stdout.flush()
     for runtime in runtimes:
         threading.Thread(target=reader, args=(runtime,), daemon=True).start()
+    dead: set[str] = set()
     try:
         while True:
-            _runtime, line, note = lines.get()
+            runtime, line, note, fatal = lines.get()
             if note:
                 print(f"wanshape: {note}", file=sys.stderr)
+                if fatal:
+                    dead.add(runtime)
+                    if dead == set(runtimes):   # nothing left to listen to: don't hang
+                        print("wanshape: no container event reader could start",
+                              file=sys.stderr)
+                        return EXIT_ERROR
                 continue
             try:
                 _handle_event(line)

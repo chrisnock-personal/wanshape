@@ -173,7 +173,7 @@ wanshape forget my-container                         # stop re-applying; current
 wanshape clear my-container                          # clear now and forget the settings
 ```
 
-`--persist` saves the resolved settings (the profile itself, not just its name) in `~/.local/state/wanshape/persist.json`, apart from the state file, so `status --prune` doesn't drop them. Containers don't have a start hook like libvirt's, so `wanshape follow` listens to `podman events` and/or `docker events` and re-applies a saved container when it starts. Anything already restarted is handled when `follow` starts. Only saved containers are touched. Ctrl-C or SIGTERM stops it cleanly. To make it automatic, run it as a systemd user service (for rootless Podman; use the system's systemd and root for Docker or rootful Podman):
+`--persist` saves the resolved settings (the profile itself, not just its name) in `persist.json` under `$XDG_STATE_HOME/wanshape/` (default `~/.local/state/wanshape/`; root's home under `sudo`), apart from the state file, so `status --prune` doesn't drop them. `follow` reads the same file, so it must run as the user who applied: for Docker or rootful Podman (applied with `sudo`) that means a root service. Containers don't have a start hook like libvirt's, so `wanshape follow` listens to `podman events` and/or `docker events` and re-applies a saved container when it starts. Anything already restarted is handled when `follow` starts. Only saved containers are touched. Ctrl-C or SIGTERM stops it cleanly. To make it automatic, run it as a systemd user service (for rootless Podman; use the system's systemd and root for Docker or rootful Podman):
 
 ```ini
 # ~/.config/systemd/user/wanshape-follow.service
@@ -207,7 +207,7 @@ wanshape reapply --all               # every stale target; active ones are left 
 wanshape reapply my-vm --dry-run     # show the plan only
 ```
 
-It re-applies the settings wanshape recorded at the last apply, and only to stale targets: an active one is a no-op. It refuses (exit 1, reason and the `apply` command to run on stderr) when it can't be sure: the container now runs a different image, the settings weren't recorded (applied by an older version), the apply was timed with `--duration`, or a host-mode interface is gone. Host and VM settings are kept in `~/.local/state/wanshape/host-settings.json` (root's, under `sudo`).
+It re-applies the settings wanshape recorded at the last apply, and only to stale targets: an active one is a no-op. A container that is only stopped, or deleted but not yet pruned, counts as refused, so `reapply --all` exits 1 while such entries remain; `status --prune` (or `forget` for a `--persist` container) clears them. It refuses (exit 1, reason and the `apply` command to run on stderr) when it can't be sure: the container now runs a different image, the settings weren't recorded (applied by an older version), the apply was timed with `--duration`, or a host-mode interface is gone. Host and VM settings are kept in `~/.local/state/wanshape/host-settings.json` (root's, under `sudo`).
 
 ## Host mode: `apply-host`
 

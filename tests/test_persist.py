@@ -219,6 +219,61 @@ class FollowTests(StateDir):
             code = cli._follow(argparse.Namespace(once=True, runtime=None))
         self.assertEqual(code, 1)
 
+    def run_follow(self, popen, runtime=None):
+        # _follow blocks while a reader is alive; run it in a thread so a hang fails fast.
+        import threading
+        result = {}
+        with mock.patch.object(cli.shutil, "which", return_value="/usr/bin/x"), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err, \
+                mock.patch("sys.stdout", new_callable=io.StringIO):
+            t = threading.Thread(target=lambda: result.setdefault("code", cli._follow(
+                argparse.Namespace(once=False, runtime=runtime), popen=popen)), daemon=True)
+            t.start()
+            t.join(5)
+        return result.get("code"), err.getvalue()
+
+    def test_follow_exits_when_no_event_reader_starts(self):
+        def popen(*_a, **_k):
+            raise FileNotFoundError("no such runtime")
+        code, err = self.run_follow(popen)
+        self.assertEqual(code, cli.EXIT_ERROR)
+        self.assertIn("cannot follow podman events", err)
+        self.assertIn("cannot follow docker events", err)
+        self.assertIn("no container event reader could start", err)
+
+    def test_follow_named_runtime_that_cannot_start(self):
+        def popen(*_a, **_k):
+            raise PermissionError("denied")
+        code, _err = self.run_follow(popen, runtime="docker")
+        self.assertEqual(code, cli.EXIT_ERROR)
+
+    def test_follow_keeps_running_while_one_reader_works(self):
+        import threading
+        release = threading.Event()
+
+        class Proc:
+            returncode = 0
+            def __init__(self):
+                self.stdout = self
+            def __iter__(self):
+                release.wait()   # a live event stream: never ends during the test
+                return iter(())
+            def wait(self):
+                return 0
+            def terminate(self):
+                release.set()
+            def kill(self):
+                release.set()
+
+        def popen(cmd, **_k):
+            if cmd[0] == "docker":
+                raise FileNotFoundError("docker missing")
+            return Proc()
+        code, err = self.run_follow(popen)
+        self.assertIsNone(code)   # still following podman when the join timed out
+        self.assertIn("cannot follow docker events", err)
+        self.assertNotIn("no container event reader could start", err)
+
     def test_event_commands(self):
         self.assertIn("event=start", cli._event_command("podman"))
         self.assertIn("{{json .}}", cli._event_command("docker"))
