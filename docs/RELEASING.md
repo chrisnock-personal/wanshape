@@ -68,7 +68,7 @@ The workflow already declares `environment: pypi` and `permissions: id-token: wr
 
 ## Not included
 
-- The optional RPM spec (Fedora, system-wide install) suggested in issue #14 is not written: pipx plus `--sudo` covers the need without a system-wide Python package, and the hook's root-side path is already handled by `install-vm-hook`.
+- The optional RPM spec (Fedora, system-wide install) suggested in issue #14 is not written: pipx plus `--sudo` covers the need without a system-wide Python package, and the hook's root side needs a root-owned install, which `install-vm-hook` checks (#43).
 - `--sudo` **is** implemented: it wraps only the `ip`/`tc` commands, so the README documents both `sudo "$(command -v wanshape)" ...` and `wanshape --sudo ...` for host and VM modes. It does not make PyPI publishing possible without the owner's pending publisher and tag.
 
 ## Checked locally (2026-11-28)
