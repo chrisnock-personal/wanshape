@@ -110,6 +110,28 @@ ws apply-host sip-b --ports 42000 --iface h0 --profile 4g > /dev/null
 expect "second target" udp 42000 30 80           # 25 ms each way, 10 ms jitter
 ws status | grep -q "sip-b: host mode, .*profile=4g" || fail "status does not show sip-b"
 echo "ok   status lists both targets"
+IFBS=$(ip -o link show type ifb | awk -F': ' '{print $2}' | cut -d@ -f1)
+export IFBS
+ws status --json | python3 -c '
+import json, os, re, sys
+d = json.load(sys.stdin)
+assert d["schema_version"] == 1, d
+t = {r["name"]: r for r in d["targets"]}
+a, b = t["sip-a"], t["sip-b"]
+assert a["mode"] == "host" and a["interface"] == "h0" and a["state"] == "active", a
+assert a["ports"] == ["40000-40010"] and a["direction"] == "egress", a
+assert a["shaping"] == {"egress": True, "ingress": False}, a
+assert b["profile"] == "4g" and b["ports"] == ["42000"], b
+assert b["shaping"] == {"egress": True, "ingress": True}, b
+live = set(os.environ["IFBS"].split())
+for r in (a, b):
+    up, dn = r["ifbs"]["egress"], r["ifbs"]["ingress"]
+    assert re.fullmatch(r"wsh\d+up", up) and re.fullmatch(r"wsh\d+dn", dn), r
+    assert {up, dn} <= live, (r["ifbs"], live)
+assert a["ifbs"] != b["ifbs"], (a, b)
+assert a["peer"] is None and a["remote_ports"] == [], a
+' || fail "status --json does not match the host targets"
+echo "ok   status --json matches the host targets"
 
 ws clear-host sip-a > /dev/null
 expect "first target cleared" udp 40001 0 5
@@ -118,6 +140,17 @@ echo "ok   clsact kept for the remaining target"
 
 ws clear-host --all > /dev/null
 expect "all cleared" udp 42000 0 5
+ws status --json | python3 -c '
+import json, sys
+assert json.load(sys.stdin)["targets"] == []' || fail "status --json lists cleared targets"
+set +e; out=$(ws status --json sip-b 2> /dev/null); code=$?; set -e
+[ "$code" -eq 1 ] || fail "status --json for a cleared host target exited $code, expected 1"
+printf '%s' "$out" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d["schema_version"] == 1 and d["targets"] == [], d' \
+    || fail "status --json stdout does not parse for a cleared target"
+echo "ok   status --json empty after clear-host"
 tc qdisc show dev h0 | grep -q clsact && fail "clsact left behind"
 ip link show type ifb | grep -q wsh && fail "IFB left behind"
 echo "ok   nothing left behind"
@@ -126,12 +159,23 @@ ws apply-host ws-client --remote-ports 9999 --iface h0 --delay 40ms > /dev/null
 expect "remote port 9999 from a random local port" udp 0 75 100
 DEST=10.9.0.3 expect "...to another host too" udp 0 75 100
 ws apply-host ws-client --remote-ports 9999 --peer 10.9.0.2 --iface h0 --delay 40ms > /dev/null
+ws status --json ws-client | python3 -c '
+import json, sys
+r, = json.load(sys.stdin)["targets"]
+assert r["peer"] == "10.9.0.2" and r["remote_ports"] == ["9999"] and r["ports"] == [], r
+' || fail "status --json for remote ports and a peer"
 expect "peer 10.9.0.2 shaped" udp 0 75 100
 DEST=10.9.0.3 expect "other host not shaped" udp 0 0 5
 ws apply-host ws-client --peer 10.9.0.3 --iface h0 --delay 25ms > /dev/null
 DEST=10.9.0.3 expect "peer only: all traffic with 10.9.0.3" udp 0 45 65
 expect "peer only: 10.9.0.2 not shaped" udp 0 0 5
 ws status | grep -q "ws-client: host mode, iface=h0 peer=10.9.0.3" || fail "status for a peer target"
+ws status --json ws-client | python3 -c '
+import json, sys
+r, = json.load(sys.stdin)["targets"]
+assert r["mode"] == "host" and r["state"] == "active" and r["peer"] == "10.9.0.3", r
+assert r["ports"] == [] and r["remote_ports"] == [], r
+' || fail "status --json for a peer target"
 ws clear-host ws-client > /dev/null
 echo "ok   remote ports and peer"
 

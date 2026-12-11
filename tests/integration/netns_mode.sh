@@ -70,6 +70,13 @@ ws apply ws-it-a --delay 50ms > /dev/null
 expect "50 ms each way" ws-it-b "$A_IP" 9999 95 130
 ws status ws-it-a | grep -q "egress=on ingress=on" || fail "status does not show both directions"
 echo "ok   status shows both directions"
+ws status --json ws-it-a | python3 -c '
+import json, sys
+r, = json.load(sys.stdin)["targets"]
+assert r["mode"] == "container" and r["name"] == "ws-it-a" and r["state"] == "active", r
+assert r["shaping"] == {"egress": True, "ingress": True} and r["direction"] == "both", r
+' || fail "status --json does not match the container"
+echo "ok   status --json matches the container"
 ws apply ws-it-a --delay 20ms --no-reorder > /dev/null
 expect "re-applied 20 ms" ws-it-b "$A_IP" 9999 35 70
 ws apply ws-it-a --delay 20ms --direction ingress > /dev/null
@@ -77,6 +84,11 @@ ws status ws-it-a | grep -q "ingress=on" || fail "ingress lost on re-apply"
 ws clear ws-it-a > /dev/null
 expect "cleared" ws-it-b "$A_IP" 9999 0 10
 ws status ws-it-a | grep -q "egress=off ingress=off" || fail "shaping left after clear"
+ws status --json ws-it-a | python3 -c '
+import json, sys
+r, = json.load(sys.stdin)["targets"]
+assert r["state"] == "unshaped" and not r["active"], r
+' || fail "status --json after clear"
 echo "ok   nothing left after clear"
 
 echo "# status --all / --prune"
