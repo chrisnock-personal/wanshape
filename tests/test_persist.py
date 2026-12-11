@@ -11,7 +11,13 @@ from tests.fakes import FakeBackend
 from tests.test_cli import args as apply_args
 from tests.test_cli import target
 from wanshape import cli, persist
-from wanshape.errors import ConflictError, UnsupportedTarget, WanshapeError
+from wanshape.errors import (
+    CommandError,
+    ConflictError,
+    PrerequisiteError,
+    UnsupportedTarget,
+    WanshapeError,
+)
 from wanshape.host import HostLive
 from wanshape.inspector import LiveState
 from wanshape.profiles import load_profiles
@@ -273,6 +279,70 @@ class FollowTests(StateDir):
         self.assertIsNone(code)   # still following podman when the join timed out
         self.assertIn("cannot follow docker events", err)
         self.assertNotIn("no container event reader could start", err)
+
+    def three_records_one_bad(self, inspect_error):
+        # a, b and c saved with --persist; b's saved --iface is gone (#40).
+        for name in ("a", "b", "c"):
+            persist.remember(container(name=name, id=name, iface="eth9" if name == "b"
+                                       else "eth0"), self.profile, "both",
+                             "eth9" if name == "b" else None)
+
+        def inspect(_backend, iface):
+            if iface == "eth9":
+                raise inspect_error
+            return live()
+        return mock.patch.multiple(
+            cli, resolve=mock.DEFAULT, get_backend=mock.DEFAULT, inspect_live=inspect,
+            build_apply_plan=mock.DEFAULT, _apply_container=mock.DEFAULT), inspect
+
+    def test_once_carries_on_after_a_broken_record(self):
+        patches, _ = self.three_records_one_bad(
+            CommandError(["ip", "link"], 1, 'Cannot find device "eth9"'))
+        with patches as m, \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err, \
+                mock.patch("sys.stdout", new_callable=io.StringIO):
+            m["resolve"].side_effect = lambda name, _rt, iface: container(
+                name=name, id=name, netns_inode=99, iface=iface or "eth0")
+            m["get_backend"].return_value = FakeBackend()
+            m["_apply_container"].return_value = True
+            code = cli._follow(argparse.Namespace(once=True, runtime=None))
+        self.assertEqual(code, cli.EXIT_ERROR)
+        applied = [c.args[0][0].name for c in m["_apply_container"].call_args_list]
+        self.assertEqual(applied, ["a", "c"])   # c, after the bad record, is still handled
+        self.assertIn('b: cannot inspect eth9: ', err.getvalue())
+        self.assertIn('Cannot find device', err.getvalue())
+
+    def test_an_unexpected_error_in_one_record_is_contained(self):
+        self.save(name="a", id="a")
+        self.save(name="b", id="b")
+
+        def reapply(record, dry_run=False):
+            if record["name"] == "a":
+                raise KeyError("direction")
+            return "applied", "b: re-applied"
+        with mock.patch.object(cli, "_reapply_persisted", side_effect=reapply) as call, \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err, \
+                mock.patch("sys.stdout", new_callable=io.StringIO):
+            code = cli._reapply_pending()
+        self.assertEqual(code, cli.EXIT_ERROR)
+        self.assertEqual(call.call_count, 2)
+        self.assertIn("a: 'direction'; skipped", err.getvalue())
+
+    def test_follow_starts_listening_despite_a_broken_record(self):
+        patches, _ = self.three_records_one_bad(PrerequisiteError("tc not found"))
+
+        def popen(*_a, **_k):
+            raise FileNotFoundError("no runtime")   # ends follow right after startup
+        with patches as m, mock.patch.object(cli.shutil, "which", return_value="/x"), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err, \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            m["resolve"].side_effect = lambda name, _rt, iface: container(
+                name=name, id=name, netns_inode=99, iface=iface or "eth0")
+            m["get_backend"].return_value = FakeBackend()
+            m["_apply_container"].return_value = True
+            cli._follow(argparse.Namespace(once=False, runtime="podman"), popen=popen)
+        self.assertIn("following podman container starts", out.getvalue())
+        self.assertIn("b: cannot inspect eth9: tc not found", err.getvalue())
 
     def test_event_commands(self):
         self.assertIn("event=start", cli._event_command("podman"))

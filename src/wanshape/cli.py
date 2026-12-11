@@ -441,8 +441,11 @@ def _reapply_persisted(record: dict, dry_run: bool = False) -> tuple[str, str]:
     if problem:
         return "refused", (f"{problem}; not re-applying. Apply it again with --persist, "
                            f"or `wanshape forget {name}`")
-    backend = get_backend(target)
-    live = inspect_live(backend, target.iface)
+    try:
+        backend = get_backend(target)
+        live = inspect_live(backend, target.iface)
+    except WanshapeError as exc:   # e.g. a saved --iface the container no longer has (#40)
+        return "failed", f"{name}: cannot inspect {target.iface}: {exc}; not re-applying"
     if live.egress or live.ingress:
         entry = _entry_for(load_state(), target)
         if entry is not None and entry.get("netns_inode") == target.netns_inode:
@@ -471,13 +474,21 @@ def _reapply_persisted(record: dict, dry_run: bool = False) -> tuple[str, str]:
     return "applied", f"{name}: re-applied {profile.name} to {record['direction']}"
 
 
+def _guarded(name: str, step) -> tuple[str, str]:
+    """Run one record's re-apply step; an error in it fails that record only (#40)."""
+    try:
+        return step()
+    except (WanshapeError, KeyError, TypeError, ValueError) as exc:
+        return "failed", f"{name}: {exc}; skipped"
+
+
 def _reapply_pending(names: list[str] | None = None) -> int:
     """One pass over the --persist records; EXIT_ERROR if any was refused or failed."""
     code = 0
     for name, record in sorted(persist.load().items()):
         if names is not None and name not in names:
             continue
-        outcome, message = _reapply_persisted(record)
+        outcome, message = _guarded(name, lambda r=record: _reapply_persisted(r))
         if outcome in ("refused", "failed"):
             print(f"wanshape: {message}", file=sys.stderr)
             code = EXIT_ERROR
@@ -502,15 +513,18 @@ def _reapply(args: argparse.Namespace) -> int:
     outcomes: list[str] = []
     for name in wanted:
         if name in slots:
-            outcome, message = _reapply_slot(slots[name], host_live, args)
+            outcome, message = _guarded(name, lambda n=name: _reapply_slot(slots[n], host_live,
+                                                                           args))
         elif name in records:
-            outcome, message = _reapply_persisted(records[name], args.dry_run)
+            outcome, message = _guarded(
+                name, lambda n=name: _reapply_persisted(records[n], args.dry_run))
             if outcome == "waiting":
                 outcome, message = "refused", (
                     f"{name}: not running; start it first (`wanshape follow` re-applies "
                     "its saved settings when it starts)")
         elif name in by_name:
-            outcome, message = _reapply_container(name, by_name[name], args.dry_run)
+            outcome, message = _guarded(
+                name, lambda n=name: _reapply_container(n, by_name[n], args.dry_run))
         else:
             outcome, message = "refused", f"{name}: no wanshape target by that name"
         outcomes.append(outcome)
@@ -543,8 +557,11 @@ def _reapply_container(name: str, group: list[dict], dry_run: bool) -> tuple[str
             return "refused", f"{name}: {exc}; not reapplying"
         return "refused", (f"{name}: not running; start it, then `wanshape reapply {name}` "
                            f"(or forget it: `wanshape status --prune`)")
-    backend = get_backend(target)
-    live = inspect_live(backend, target.iface)
+    try:
+        backend = get_backend(target)
+        live = inspect_live(backend, target.iface)
+    except WanshapeError as exc:   # one bad entry must not stop `reapply --all` (#40)
+        return "failed", f"{name}: cannot inspect {target.iface}: {exc}; not reapplying"
     shaped = live.egress or live.ingress
     # The kernel can reuse a namespace's inode number: only live shaping is proof.
     if shaped and any(e.get("netns_inode") == target.netns_inode for e in group):
