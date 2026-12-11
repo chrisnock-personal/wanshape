@@ -1,6 +1,6 @@
 # wanshape — design
 
-**Status:** current as of v0.3.0+ (2026-11-25, revision 9). This describes the tool as built. Measurements behind the decisions are in [`SPIKE-RESULTS.md`](SPIKE-RESULTS.md); profile values and their sources in [`PROFILES.md`](PROFILES.md); usage in the [README](../README.md).
+**Status:** current as of v0.3.0+ (2026-11-25, revision 9). This describes the tool as built. Measurements behind the decisions are in [`SPIKE-RESULTS.md`](SPIKE-RESULTS.md); profile values and their sources in [`PROFILES.md`](PROFILES.md); usage in the [README](../README.md) and the pages it links.
 
 wanshape applies netem/tc WAN impairments (delay, jitter, loss, duplication, corruption, reordering, slotting, a bandwidth cap) to **one target at a time without touching anything else on the machine**: a container with its own network, the ports of a host-network container (or any local ports), or a libvirt VM. It needs no changes to the target and no extra capabilities in it.
 
@@ -84,7 +84,7 @@ tap ingress (from the guest, its upload)  -> wsh<N>up
 tap egress  (to the guest, its download)  -> wsh<N>dn
 ```
 
-The device comes from `virsh domiflist` and must carry the VM's MAC (`fe:` + the guest's MAC for a tap, the guest's MAC itself for macvtap), so a reused `vnetN`/`macvtapN` name can't redirect the shaping. A `direct` interface's macvtap device has its hooks the other way round from a tap (measured), like a container's interface, and the slot records `dev=macvtap`. `user`/passt has no host device: `apply-vm` refuses it with exit 2, reads the interface's `<portForward>` ranges from `virsh dumpxml` and prints the `apply-host --ports` command for them. Ports the XML doesn't list are never guessed (README: user-mode VMs).
+The device comes from `virsh domiflist` and must carry the VM's MAC (`fe:` + the guest's MAC for a tap, the guest's MAC itself for macvtap), so a reused `vnetN`/`macvtapN` name can't redirect the shaping. A `direct` interface's macvtap device has its hooks the other way round from a tap (measured), like a container's interface, and the slot records `dev=macvtap`. `user`/passt has no host device: `apply-vm` refuses it with exit 2, reads the interface's `<portForward>` ranges from `virsh dumpxml` and prints the `apply-host --ports` command for them. Ports the XML doesn't list are never guessed ([VM-MODE.md](VM-MODE.md#user-mode-vms-passt-and-qemusession)).
 
 ### 4.4 The netem tree (all modes)
 

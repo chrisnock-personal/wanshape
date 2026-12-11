@@ -1,4 +1,4 @@
-# Built-in profiles
+# Profiles
 
 `wanshape list` shows them and `wanshape show <name>` prints every setting. Delays are **one-way and apply in each direction**, so the round trip gains twice the delay. Values are starting points for testing, not measurements of any particular network.
 
@@ -39,3 +39,48 @@ Measured with `tools/measure-profiles.sh`: an RTP-like UDP stream (50 packets a 
 ## Not supported: simple loss correlation
 
 netem accepts `loss P CORRELATION`, but on the kernels tested it drops far fewer packets than asked: `loss 3%` dropped 2.8% of 20,000 packets, `loss 3% 25%` dropped 0.03%, and `loss 3% 75%` dropped none. wanshape therefore doesn't offer it. For bursty loss, use `loss_model = "gemodel P R 100% 0%"`, which measured as expected.
+
+## Inline settings and more netem options
+
+**Delay is one-way and applies in each direction**, so `3g` adds about 300 ms to a round trip. "Up" (egress) is traffic from the target; "down" (ingress) is traffic to it. With jitter, netem reorders packets unless the profile says otherwise or you pass `--no-reorder`.
+
+Instead of a profile, give the settings inline: `--delay 150ms [--jitter 30ms] [--distribution normal] [--loss 1% | --loss-model gemodel:1%,25%,100%,0%] [--rate 768kbit]`. Inline settings apply to both directions.
+
+More netem options, as CLI flags (inline settings) or profile fields:
+
+| Flag | Profile field | What it does |
+|---|---|---|
+| `--delay-correlation 25%` | `delay_correlation` | each delay depends partly on the last, so jitter drifts instead of jumping (needs `--jitter`) |
+| `--reorder 25%,50%` | `reorder = "25% 50%"` | send this share of packets at once, ahead of the delayed ones (needs `--delay`) |
+| `--duplicate 1%` | `duplicate` | send some packets twice |
+| `--corrupt 0.1%` | `corrupt` | flip one bit in some packets |
+| `--slot 10ms,30ms` | `slot = "10ms 30ms"` | hold packets and release them in bursts, as Wi-Fi and LTE schedulers do |
+| `--seed 42` | `seed` | fixed random seed, for runs you can repeat (needs a recent iproute2: Fedora 44's 6.17 has it, Ubuntu 24.04's 6.1 doesn't) |
+| `--raw-netem "ecn"` | `raw` | any other netem arguments, appended as given |
+| `--rate-mode accurate` | `rate_mode = "accurate"` (profile level) | HTB enforces the rate and netem adds the rest, instead of netem's own rate |
+
+`--rate-mode accurate` exists because tc-netem(8) warns that netem's own rate is affected by timer granularity. On Fedora's 7.3 kernel the two measured the same (TCP 3.76 vs 3.77 mbit/s at a 4 mbit/s cap, identical UDP loss and jitter), so it's opt-in, for kernels or VMs with coarser timers.
+
+Loss on outgoing traffic behaves like real network loss for both TCP and UDP: measured, TCP retransmitted about as much as with the same loss at the receiver, and UDP lost about the configured share ([measurement](SPIKE-RESULTS.md#loss-on-the-way-out-tcp-and-udp--laptop-2026-11-25)).
+
+## Your own profiles
+
+Your own profiles go in `~/.config/wanshape/profiles.toml` and are added to the built-ins (or override them). Under `sudo`, wanshape reads the invoking user's file. Profile names use letters, digits, `.`, `_` and `-`; quote a name with a dot (`[profiles."lte.v2".up]`), or TOML reads it as nested tables. A profile wanshape can't read is skipped with a warning:
+
+```toml
+[profiles.my-sip]
+description = "Office Wi-Fi with bursty loss"
+reorder_on_jitter = false
+[profiles.my-sip.up]
+delay = "40ms"
+jitter = "10ms"
+distribution = "normal"
+loss_model = "gemodel 1% 25% 100% 0%"
+rate = "1mbit"
+[profiles.my-sip.down]
+delay = "40ms"
+jitter = "10ms"
+distribution = "normal"
+loss_model = "gemodel 1% 25% 100% 0%"
+rate = "2mbit"
+```
