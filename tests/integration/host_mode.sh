@@ -133,6 +133,18 @@ assert a["peer"] is None and a["remote_ports"] == [], a
 ' || fail "status --json does not match the host targets"
 echo "ok   status --json matches the host targets"
 
+# status --watch (#33): counters grow while traffic flows; Ctrl-C leaves shaping alone.
+( end=$(($(date +%s) + 5)); while [ "$(date +%s)" -lt "$end" ]; do rtt udp 42000 > /dev/null || true; done ) &
+TRAFFIC=$!
+got=$(ws status --watch --count 3 --interval 1s sip-b | python3 "$REPO/tests/integration/watch_check.py") \
+    || fail "status --watch: $got"
+echo "ok   status --watch counters grow: $got bytes"
+set +e; timeout --preserve-status -s INT 2 python3 -m wanshape.cli status --watch --interval 500ms sip-b > /dev/null; code=$?; set -e
+[ "$code" -eq 0 ] || fail "Ctrl-C on status --watch exited $code, expected 0"
+wait "$TRAFFIC" || true
+ws status sip-b | grep -q "sip-b: host mode" || fail "shaping gone after Ctrl-C on --watch"
+echo "ok   Ctrl-C exits 0 and keeps the shaping"
+
 ws clear-host sip-a > /dev/null
 expect "first target cleared" udp 40001 0 5
 tc qdisc show dev h0 | grep -q clsact || fail "clsact removed while sip-b still uses it"

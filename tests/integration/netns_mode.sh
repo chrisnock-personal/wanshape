@@ -77,6 +77,17 @@ assert r["mode"] == "container" and r["name"] == "ws-it-a" and r["state"] == "ac
 assert r["shaping"] == {"egress": True, "ingress": True} and r["direction"] == "both", r
 ' || fail "status --json does not match the container"
 echo "ok   status --json matches the container"
+# status --watch (#33): counters grow while traffic flows; Ctrl-C leaves shaping alone.
+( for _ in 1 2 3 4 5 6; do podman exec ws-it-b python3 -c "$RTT_PY" "$A_IP" 9999 > /dev/null || true; done ) &
+TRAFFIC=$!
+got=$(ws status --watch --count 3 --interval 1s ws-it-a | python3 "$REPO/tests/integration/watch_check.py") \
+    || fail "status --watch: $got"
+echo "ok   status --watch counters grow: $got bytes"
+set +e; timeout --preserve-status -s INT 2 python3 -m wanshape.cli status --watch --interval 500ms ws-it-a > /dev/null; code=$?; set -e
+[ "$code" -eq 0 ] || fail "Ctrl-C on status --watch exited $code, expected 0"
+wait "$TRAFFIC" || true
+ws status ws-it-a | grep -q "egress=on ingress=on" || fail "shaping gone after Ctrl-C on --watch"
+echo "ok   Ctrl-C exits 0 and keeps the shaping"
 ws apply ws-it-a --delay 20ms --no-reorder > /dev/null
 expect "re-applied 20 ms" ws-it-b "$A_IP" 9999 35 70
 ws apply ws-it-a --delay 20ms --direction ingress > /dev/null

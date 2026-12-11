@@ -74,3 +74,7 @@ Host and VM targets come first (in slot order), then containers. Every record ha
 - `clear <container>` removes the qdiscs and the state entry, so the container drops out of `status --json` and `status --all --json`. Naming it (`status --json web`) still reports it, as `"state": "unshaped"`, `"active": false`, `"profile": "unknown"`.
 - A container whose qdiscs were removed some other way, but which is still in the state file, is listed as `"unshaped"` too.
 - `clear-host` / `clear-vm` remove the target's slot, so it no longer appears in `targets`. Naming it then (`status --json sip`) exits 1 with a message on stderr, unless it is a running container.
+
+## With `--watch`
+
+`status --watch --json` prints one compact document (the same schema, on one line) per refresh, so a script can read it line by line. It exits 0 on Ctrl-C or after `--count N` refreshes.
