@@ -1321,8 +1321,7 @@ def _install_vm_hook(args: argparse.Namespace) -> int:
                 f"{_HOOK_UNSAFE}{listed}\nanyone who can write them would get root. Install "
                 "wanshape where only root can write, e.g.\n"
                 "  sudo python3 -m venv /opt/wanshape\n"
-                "  sudo /opt/wanshape/bin/pip install "
-                "git+https://github.com/chrisnock-personal/wanshape\n"
+                "  sudo /opt/wanshape/bin/pip install wanshape\n"
                 "  sudo /opt/wanshape/bin/wanshape install-vm-hook\n"
                 "or pass --allow-user-writable to install it anyway (see docs/VM-MODE.md)")
         print(f"WARNING: {_HOOK_UNSAFE}{listed}\nanyone who can write them gets root at the "

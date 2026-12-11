@@ -28,12 +28,11 @@ Run `wanshape doctor` to check the host.
 Into its own environment, with [pipx](https://pipx.pypa.io/) (or `uv tool install`):
 
 ```sh
-pipx install wanshape                            # once published; not on PyPI yet
-pipx install git+https://github.com/chrisnock-personal/wanshape   # for now
+pipx install wanshape
 wanshape doctor
 ```
 
-Not on PyPI yet ([release checklist](docs/RELEASING.md)), so use the git URL, or run it straight from a checkout: `./bin/wanshape ...`.
+It's on [PyPI](https://pypi.org/project/wanshape/). For the latest unreleased code, use `pipx install git+https://github.com/chrisnock-personal/wanshape`, or run it straight from a checkout: `./bin/wanshape ...`. The libvirt VM hook needs a root-owned copy instead of pipx: see [VM mode](docs/VM-MODE.md).
 
 Host and VM modes need root: see [Root and sudo](docs/ROOT-AND-SUDO.md).
 
