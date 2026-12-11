@@ -72,6 +72,8 @@ import json, sys
 r, = json.load(sys.stdin)["targets"]
 assert r["mode"] == "vm" and r["device"] == "vnet0" and r["state"] == "active", r
 assert r["shaping"] == {"egress": True, "ingress": True}, r
+assert r["interface"] == "vnet0" and r["ports"] == [] and r["peer"] is None, r
+assert r["ifbs"] == {"egress": "wsh0up", "ingress": "wsh0dn"}, r
 ' || fail "status --json does not match the VM"
 echo "ok   status --json shows the VM"
 
@@ -87,6 +89,12 @@ echo "ok   --direction ingress drops traffic to the VM (wsh0dn dropped $(drops w
 
 ws clear-vm testvm > /dev/null
 expect "cleared" 0 5
+set +e; out=$(ws status --json testvm 2> /dev/null); code=$?; set -e
+[ "$code" -eq 1 ] || fail "status --json for a cleared VM exited $code, expected 1"
+printf '%s' "$out" | python3 -c '
+import json, sys
+assert json.load(sys.stdin)["targets"] == []' || fail "status --json still lists the cleared VM"
+echo "ok   status --json drops the VM after clear-vm"
 tc qdisc show dev vnet0 | grep -q clsact && fail "clsact left behind"
 ip link show type ifb | grep -q wsh && fail "IFB left behind"
 echo "ok   nothing left behind"
@@ -142,6 +150,9 @@ r, = json.load(sys.stdin)["targets"]
 assert r["name"] == "testvm" and r["stale"] and r["state"] == "stale" and not r["active"], r
 ' || fail "status --json does not mark the VM stale"
 ws clear-vm testvm > /dev/null
+ws status --json | python3 -c '
+import json, sys
+assert json.load(sys.stdin)["targets"] == []' || fail "status --json lists the cleared stale VM"
 ip link show type ifb | grep -q wsh && fail "IFBs left after clearing a stale target"
 echo "ok   stale target reported and cleared"
 echo "PASS"
