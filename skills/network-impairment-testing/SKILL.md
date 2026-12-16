@@ -21,7 +21,8 @@ given inline.
 - Check timeouts, retries, reconnects, buffering and degraded modes.
 - VoIP, SIP and WebRTC: measure call quality (MOS, jitter buffer, packet loss
   concealment) under known conditions.
-- Regression tests that need the same bad network every run (`--seed`).
+- Regression tests that need the same bad network every run (`--seed`, with
+  inline settings).
 
 ## Setup
 
@@ -30,8 +31,8 @@ pipx install wanshape     # or: uv tool install wanshape
 wanshape doctor           # checks tc, ip, nsenter, runtimes, kernel modules, root
 ```
 
-Python 3.11+, no third-party packages. Fix anything `doctor` reports before
-going further.
+Python 3.11+, no third-party packages. Fix anything `doctor` reports as
+missing for the mode you will use before going further.
 
 ## Pick the mode
 
@@ -64,9 +65,12 @@ Always in this order:
    `wanshape status` to confirm nothing is left.
 
 Never leave shaping on a target you didn't create for the test without the
-user agreeing. Shaping disappears when a container or VM restarts unless
-`--persist` was used; `status` marks it stale and `wanshape reapply` restores
-it.
+user agreeing. Shaping disappears when a container or VM restarts, and
+`status` marks it STALE. After a timed apply (`--duration`), run the same
+`apply` command again: `wanshape reapply` refuses timed applies. Untimed
+applies can be restored once with `wanshape reapply`. For shaping that should
+survive restarts on its own, use `--persist` (not with `--duration`) plus
+`wanshape follow` for containers, or `wanshape install-vm-hook` for VMs.
 
 ## Profiles
 
@@ -107,7 +111,9 @@ wanshape apply api --delay 150ms --jitter 30ms --distribution normal \
   `loss P CORRELATION`: it drops far fewer packets than asked.
 - One direction only: `--direction egress` (from the target, "upload") or
   `ingress` (to the target, "download").
-- Repeatable runs: `--seed 42` (needs a recent iproute2).
+- Repeatable runs: `--seed 42` (needs a recent iproute2). Like the other
+  netem options it only works with inline settings, not `--profile`: copy a
+  profile's values from `wanshape show NAME` into `--delay` and friends.
 - Steadier bandwidth caps: `--rate-mode accurate`.
 - Other netem options: `--delay-correlation`, `--reorder`, `--duplicate`,
   `--corrupt`, `--slot`, `--raw-netem`.
@@ -155,7 +161,7 @@ the app stops coping.
 ## Limits and gotchas
 
 - Exit codes: 0 ok, 1 error, 2 unsupported target (e.g. `apply` on a
-  host-network container: use `apply-host`), 3 prerequisite missing (e.g. no
+  host-network container: use `apply-host`) or a usage error (check stderr), 3 prerequisite missing (e.g. no
   root), 4 conflict (another tool's `tc` state, or overlapping host targets).
   On 4, don't use `--force` without asking: it replaces someone else's
   shaping.
@@ -167,3 +173,6 @@ the app stops coping.
 - User-mode (passt) VMs have no host device; shape their forwarded ports with
   host mode.
 - `--duration` uses a one-shot systemd timer; without systemd, clear by hand.
+  With `--sudo` it needs passwordless sudo, because the clear runs unattended.
+- Containers in one Podman pod share a network namespace: shaping one shapes
+  them all.
