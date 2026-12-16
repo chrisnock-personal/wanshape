@@ -61,6 +61,7 @@ Every command takes several targets (`wanshape apply web api worker --profile 3g
 | [Profiles](docs/PROFILES.md) | the built-in profiles and what they measured, inline settings, extra netem options, your own profiles |
 | [Status and recovery](docs/STATUS.md) | `status`, `--all`, `--prune`, `--watch`, `--json`, and `reapply` for stale targets |
 | [Tests](docs/TESTING.md) | unit and integration tests, and what CI runs |
+| [Agent skill](skills/network-impairment-testing/SKILL.md) | a `SKILL.md` that teaches AI coding agents (Claude Code, Cursor, Copilot...) to run wanshape tests safely: dry run, time limit, status, clear. Copy the folder into your agent's skills directory |
 | [Design](docs/DESIGN.md), [measurements](docs/SPIKE-RESULTS.md), [JSON fields](docs/STATUS-JSON.md), [releasing](docs/RELEASING.md) | background and reference |
 
 ## Exit codes
