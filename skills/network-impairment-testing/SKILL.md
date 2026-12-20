@@ -112,8 +112,12 @@ wanshape apply api --delay 150ms --jitter 30ms --distribution normal \
 - One direction only: `--direction egress` (from the target, "upload") or
   `ingress` (to the target, "download").
 - Repeatable runs: `--seed 42` (needs a recent iproute2). Like the other
-  netem options it only works with inline settings, not `--profile`: copy a
-  profile's values from `wanshape show NAME` into `--delay` and friends.
+  netem options it only works with inline settings, not `--profile`. Inline
+  settings use one `--rate` for both directions, so an asymmetric profile
+  (such as `3g`: 768kbit up, 1600kbit down) can't be copied exactly: write it
+  in `profiles.toml` with `.up` / `.down` sections and a `seed` instead (see
+  the repo's `docs/PROFILES.md`), or copy only delay and loss from
+  `wanshape show NAME`.
 - Steadier bandwidth caps: `--rate-mode accurate`.
 - Other netem options: `--delay-correlation`, `--reorder`, `--duplicate`,
   `--corrupt`, `--slot`, `--raw-netem`.
@@ -138,7 +142,9 @@ sudo "$(command -v wanshape)" apply-host softphone --ports 5060,10000-20000 --pr
 `--peer ADDRESS` limits shaping to traffic with one far end (on its own, it
 shapes everything with that host: the simplest way to put one leg of a call
 on a bad network), and `--remote-ports` matches the far end's ports, such as
-a PBX's WebSocket port.
+a PBX's WebSocket port. In host mode on a remote machine, `--peer` alone or a
+wide `--ports` can shape your own SSH session: keep `--duration` as the
+safety net.
 
 **A VM** (e.g. a PBX or appliance under libvirt):
 ```sh
@@ -174,5 +180,5 @@ the app stops coping.
   host mode.
 - `--duration` uses a one-shot systemd timer; without systemd, clear by hand.
   With `--sudo` it needs passwordless sudo, because the clear runs unattended.
-- Containers in one Podman pod share a network namespace: shaping one shapes
-  them all.
+- Containers in one Podman pod, or on `--network container:X`, share a
+  network namespace: shaping one shapes them all.
