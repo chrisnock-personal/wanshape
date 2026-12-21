@@ -32,7 +32,9 @@ wanshape doctor           # checks tc, ip, nsenter, runtimes, kernel modules, ro
 ```
 
 Python 3.11+, no third-party packages. Fix anything `doctor` reports as
-missing for the mode you will use before going further.
+missing for the mode you will use before going further. If an install was
+interrupted and `wanshape` is missing or broken, run `pipx uninstall wanshape`,
+then install it again.
 
 ## Pick the mode
 
@@ -106,6 +108,8 @@ wanshape apply api --delay 150ms --jitter 30ms --distribution normal \
   --loss-model gemodel:1%,25%,100%,0% --rate 768kbit
 ```
 
+- `--delay` is always needed with inline settings. For loss or a bandwidth cap
+  without added delay, use `--delay 0ms`.
 - Bursty loss: use `--loss-model gemodel:P,R,100%,0%`. Average loss is
   P / (P + R), in bursts of about 1 / R packets. Don't use netem's
   `loss P CORRELATION`: it drops far fewer packets than asked.
