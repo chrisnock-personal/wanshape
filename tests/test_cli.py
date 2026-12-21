@@ -4,7 +4,7 @@ import unittest
 from unittest import mock
 
 from tests.fakes import FakeBackend
-from wanshape import cli
+from wanshape import __version__, cli
 from wanshape.errors import CommandError
 from wanshape.inspector import LiveState
 from wanshape.target import Target
@@ -376,6 +376,15 @@ class SharedNetnsTests(unittest.TestCase):
                 container="test", runtime=None, iface=None, direction="both", dry_run=False))
         self.assertEqual(self.state, {})
         self.assertIn(["tc", "qdisc", "del", "dev", "eth0", "clsact"], self.backend.commands)
+
+
+class VersionTests(unittest.TestCase):
+    def test_version_prints_the_package_version(self):
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out, \
+                self.assertRaises(SystemExit) as caught:
+            cli.main(["--version"])
+        self.assertEqual(caught.exception.code, 0)
+        self.assertEqual(out.getvalue().strip(), f"wanshape {__version__}")
 
 
 if __name__ == "__main__":

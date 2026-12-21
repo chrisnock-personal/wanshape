@@ -15,7 +15,7 @@ import time
 from dataclasses import asdict
 from pathlib import Path
 
-from . import persist, privilege, reapply, timer, vmhook
+from . import __version__, persist, privilege, reapply, timer, vmhook
 from . import status as status_view
 from .backends import get_backend
 from .errors import NamespaceAccessError, PrerequisiteError, UnsupportedTarget, WanshapeError
@@ -51,6 +51,7 @@ def _parser() -> argparse.ArgumentParser:
         description="Apply netem/tc WAN impairments to one container, one service's "
         "ports (host mode) or one libvirt VM",
     )
+    parser.add_argument("--version", action="version", version=f"wanshape {__version__}")
     parser.add_argument(
         "--sudo", action="store_true",
         help="run only the ip/tc commands through sudo, leaving this process, "
@@ -198,7 +199,8 @@ def _parser() -> argparse.ArgumentParser:
 def _add_profile_args(parser: argparse.ArgumentParser) -> None:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--profile", help="named profile")
-    mode.add_argument("--delay", help="inline profile: one-way delay, e.g. 150ms")
+    mode.add_argument("--delay", help="inline profile: one-way delay, e.g. 150ms "
+                      "(needed for any inline setting; 0ms for no added delay)")
     parser.add_argument("--jitter", help="inline profile: delay variation, e.g. 30ms")
     parser.add_argument("--distribution", choices=("uniform", "normal", "pareto", "paretonormal"),
                         help="jitter distribution (inline profile)")
