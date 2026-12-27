@@ -446,8 +446,8 @@ def load_profiles() -> dict[str, Profile]:
             unknown = sorted(str(k) for k in user_doc if k != "profiles")
             if unknown:
                 names = ", ".join(unknown)
-                print(f"wanshape: ignoring {names} in {user_file}: the only table read here is [profiles]",
-                      file=sys.stderr)
+                print(f"wanshape: ignoring {names} in {user_file}: "
+                      "the only table read here is [profiles]", file=sys.stderr)
     except (OSError, tomllib.TOMLDecodeError) as exc:
         # Unreadable or not valid TOML: carry on with the built-ins.
         print(f"wanshape: ignoring {user_file}: {exc}", file=sys.stderr)
