@@ -25,6 +25,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .errors import WanshapeError
 from .profiles import Profile
 from .state import state_path
 from .vmhook import profile_from  # same record format as `apply-vm --persist`
@@ -45,6 +46,28 @@ def load() -> dict[str, dict]:
     return data if isinstance(data, dict) else {}
 
 
+def _load_for_write() -> dict:
+    """Like load(), but refuses to treat an unreadable or corrupt file as empty.
+
+    A write built on an empty dict would overwrite every other record. A missing
+    file is still a valid empty store.
+    """
+    target = path()
+    try:
+        text = target.read_text()
+    except FileNotFoundError:
+        return {}
+    except OSError as exc:
+        raise WanshapeError(f"cannot read {target} ({exc}); not overwriting it") from exc
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise WanshapeError(f"{target} is not valid JSON ({exc}); not overwriting it") from exc
+    if not isinstance(data, dict):
+        raise WanshapeError(f"{target} does not hold a record table; not overwriting it")
+    return data
+
+
 def _save(data: dict) -> None:
     target = path()
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -61,7 +84,7 @@ def _save(data: dict) -> None:
 
 def remember(target, profile: Profile, direction: str, iface: str | None) -> dict:
     """Record (or update) a container's settings; returns the record."""
-    data = load()
+    data = _load_for_write()
     record = {
         "name": target.name,
         "runtime": target.runtime,
@@ -78,14 +101,14 @@ def remember(target, profile: Profile, direction: str, iface: str | None) -> dic
 
 
 def update_id(name: str, container_id: str) -> None:
-    data = load()
+    data = _load_for_write()
     if name in data and data[name].get("id") != container_id:
         data[name]["id"] = container_id
         _save(data)
 
 
 def forget(name: str) -> bool:
-    data = load()
+    data = _load_for_write()
     if name not in data:
         return False
     del data[name]

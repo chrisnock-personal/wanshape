@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from wanshape import cli
+from wanshape.errors import WanshapeError
 from wanshape.profiles import load_profiles
 
 XML = """<domain type='kvm'><name>web</name><devices>
@@ -131,3 +132,36 @@ class VmHookTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UnreadableConfigTests(unittest.TestCase):
+    """A damaged VM config must stop a write, not be replaced by an empty one."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        os.environ["WANSHAPE_VM_CONFIG"] = str(Path(self.tmp.name) / "vms.json")
+        os.environ["WANSHAPE_LIBVIRT_HOOKS"] = str(Path(self.tmp.name) / "hooks")
+        self.addCleanup(os.environ.pop, "WANSHAPE_VM_CONFIG")
+        self.addCleanup(os.environ.pop, "WANSHAPE_LIBVIRT_HOOKS")
+        from wanshape import vmhook
+        self.vmhook = importlib.reload(vmhook)
+
+    def test_corrupt_config_refuses_remember_and_forget(self):
+        config = self.vmhook.CONFIG
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text("{oops")
+        profile = load_profiles()["lte-congested"]
+        with self.assertRaises(WanshapeError):
+            self.vmhook.remember("web", profile, "both", "52:54:00:AA:BB:01")
+        with self.assertRaises(WanshapeError):
+            self.vmhook.forget("web")
+        self.assertEqual(config.read_text(), "{oops")
+
+    def test_hook_still_treats_a_corrupt_config_as_no_vm(self):
+        config = self.vmhook.CONFIG
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text("{oops")
+        self.assertEqual(self.vmhook.run_hook("web", "started", "begin", XML,
+                                              lambda *a: None, lambda *a: None),
+                         "not a wanshape VM")

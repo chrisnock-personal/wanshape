@@ -477,3 +477,39 @@ class StatusTests(StateDir):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UnreadableStoreTests(StateDir):
+    """A damaged store must stop a write, not be replaced by an empty one."""
+
+    def store(self, text):
+        path = persist.path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
+
+    def test_corrupt_store_refuses_remember_and_keeps_the_file(self):
+        path = self.store("{not json")
+        with self.assertRaises(WanshapeError):
+            self.save()
+        self.assertEqual(path.read_text(), "{not json")
+
+    def test_corrupt_store_refuses_forget_and_keeps_the_file(self):
+        path = self.store("{not json")
+        with self.assertRaises(WanshapeError):
+            persist.forget("test")
+        self.assertEqual(path.read_text(), "{not json")
+
+    def test_non_table_store_refuses_update_id_and_keeps_the_file(self):
+        path = self.store("[1, 2]")
+        with self.assertRaises(WanshapeError):
+            persist.update_id("test", "abc")
+        self.assertEqual(path.read_text(), "[1, 2]")
+
+    def test_missing_store_is_still_an_empty_store(self):
+        self.assertEqual(persist.load(), {})
+        self.assertTrue(self.save())
+
+    def test_read_only_load_stays_lenient(self):
+        self.store("{not json")
+        self.assertEqual(persist.load(), {})
