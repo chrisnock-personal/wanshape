@@ -67,6 +67,28 @@ def load() -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def _load_for_write() -> dict:
+    """Like load(), but refuses to treat an unreadable or corrupt file as empty.
+
+    A write built on an empty dict would overwrite every other record. A missing
+    file is still a valid empty store.
+    """
+    target = CONFIG
+    try:
+        text = target.read_text()
+    except FileNotFoundError:
+        return {}
+    except OSError as exc:
+        raise WanshapeError(f"cannot read {target} ({exc}); not overwriting it") from exc
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise WanshapeError(f"{target} is not valid JSON ({exc}); not overwriting it") from exc
+    if not isinstance(data, dict):
+        raise WanshapeError(f"{target} does not hold a record table; not overwriting it")
+    return data
+
+
 def _save(data: dict) -> None:
     CONFIG.parent.mkdir(parents=True, exist_ok=True)
     tmp = CONFIG.with_suffix(".tmp")
@@ -77,14 +99,14 @@ def _save(data: dict) -> None:
 
 def remember(domain: str, profile: Profile, direction: str, mac: str,
              device: str = "tap") -> None:
-    data = load()
+    data = _load_for_write()
     data[domain] = {"profile": asdict(profile), "direction": direction, "mac": mac.lower(),
                     "device": device}
     _save(data)
 
 
 def forget(domain: str) -> bool:
-    data = load()
+    data = _load_for_write()
     if domain not in data:
         return False
     del data[domain]
