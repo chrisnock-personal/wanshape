@@ -11,7 +11,6 @@ from tests.fakes import FakeBackend
 from tests.test_cli import args as apply_args
 from tests.test_cli import target
 from wanshape import cli, persist
-from wanshape.errors import WanshapeError
 from wanshape.errors import (
     CommandError,
     ConflictError,
