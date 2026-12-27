@@ -440,12 +440,20 @@ def load_profiles() -> dict[str, Profile]:
     try:
         if user_file.is_file():
             with user_file.open("rb") as fh:
-                user_data = tomllib.load(fh).get("profiles", {})
+                user_doc = tomllib.load(fh)
+            user_data = user_doc.get("profiles", {})
+            # A misspelled table (e.g. [profile.x]) would otherwise be dropped silently.
+            unknown = sorted(str(k) for k in user_doc if k != "profiles")
+            if unknown:
+                names = ", ".join(unknown)
+                print(f"wanshape: ignoring {names} in {user_file}: the only table read here is [profiles]",
+                      file=sys.stderr)
     except (OSError, tomllib.TOMLDecodeError) as exc:
         # Unreadable or not valid TOML: carry on with the built-ins.
         print(f"wanshape: ignoring {user_file}: {exc}", file=sys.stderr)
         user_data = {}
     if not isinstance(user_data, dict):
+        print(f"wanshape: ignoring [profiles] in {user_file}: it must be a table", file=sys.stderr)
         user_data = {}
     if user_data:
         for name, raw in user_data.items():
