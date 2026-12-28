@@ -72,6 +72,21 @@ def _parser() -> argparse.ArgumentParser:
     from_ping.add_argument("--name", required=True, help="name for the new profile")
     from_ping.add_argument("--save", action="store_true",
                            help="append it to your profiles.toml (never overwrites)")
+    from_capture = prof_sub.add_parser(
+        "from-capture", help="build one direction of a profile from RTP in a pcap (read only)")
+    from_capture.add_argument("file", help="pcap or pcapng file")
+    from_capture.add_argument("--name", required=True, help="name for the new profile")
+    from_capture.add_argument("--direction", required=True, choices=("up", "down"),
+                              help="which way the captured stream travelled")
+    from_capture.add_argument("--delay", required=True, metavar="TIME",
+                              help="one-way delay, e.g. 40ms (a capture cannot show it)")
+    from_capture.add_argument("--ssrc", help="pick the stream with this SSRC (default: longest)")
+    from_capture.add_argument("--clock-rate", type=int, metavar="HZ",
+                              help="RTP clock rate, if it cannot be worked out")
+    from_capture.add_argument("--count-gaps", action="store_true",
+                              help="count packets missing across pauses of 1 s or more as loss")
+    from_capture.add_argument("--save", action="store_true",
+                              help="append it to your profiles.toml (never overwrites)")
 
     apply_cmd = sub.add_parser("apply", help="apply a profile to a container")
     apply_cmd.add_argument("container", nargs="+",
@@ -247,20 +262,60 @@ def _add_profile_args(parser: argparse.ArgumentParser) -> None:
 
 
 def _profile_from_ping(args: argparse.Namespace) -> int:
-    import tomllib
-
     from .from_ping import parse, to_profile
-    from .profiles import _config_home, _profile_from
 
-    name = args.name
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", name):
-        raise WanshapeError(f"invalid profile name {name!r}: letters, digits, '_', '-'")
+    _check_profile_name(args.name)
     text = sys.stdin.read() if args.file == "-" else Path(args.file).read_text()
     try:
         stats = parse(text)
     except ValueError as exc:
         raise WanshapeError(str(exc)) from exc
-    toml, warnings = to_profile(stats, name)
+    return _emit_profile(args, *to_profile(stats, args.name))
+
+
+def _profile_from_capture(args: argparse.Namespace) -> int:
+    from .from_capture import CaptureError, clock_rate, measure, rtp_streams, to_profile
+    from .profiles import _TIME, _to_ms
+
+    _check_profile_name(args.name)
+    if not _TIME.match(args.delay):
+        raise WanshapeError(f"invalid --delay {args.delay!r}: use e.g. 40ms or 0ms")
+    if args.clock_rate is not None and args.clock_rate <= 0:
+        raise WanshapeError("--clock-rate must be a positive number")
+    try:
+        with open(args.file, "rb") as fh:
+            streams = rtp_streams(fh)
+        if args.ssrc:
+            wanted = int(args.ssrc, 0)
+            streams = [s for s in streams if s.key[4] == wanted]
+        if not streams:
+            raise WanshapeError("no RTP stream found (encrypted payloads are fine, "
+                                "but the capture must include the UDP packets)")
+        stream = streams[0]
+        stats = measure(stream, args.clock_rate or clock_rate(stream), args.count_gaps)
+    except OSError as exc:
+        raise WanshapeError(f"cannot read {args.file}: {exc.strerror}") from exc
+    except ValueError as exc:  # CaptureError, or a bad --ssrc
+        message = str(exc) if isinstance(exc, CaptureError) else f"invalid --ssrc {args.ssrc!r}"
+        raise WanshapeError(message) from exc
+    toml, warnings = to_profile(stats, args.name, args.direction, _to_ms(args.delay))
+    print(f"# stream: {stream.describe()}", file=sys.stderr)
+    for other in streams[1:4]:
+        print(f"# also in the capture: {other.describe()}", file=sys.stderr)
+    return _emit_profile(args, toml, warnings)
+
+
+def _check_profile_name(name: str) -> None:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", name):
+        raise WanshapeError(f"invalid profile name {name!r}: letters, digits, '_', '-'")
+
+
+def _emit_profile(args: argparse.Namespace, toml: str, warnings: list[str]) -> int:
+    import tomllib
+
+    from .profiles import _config_home, _profile_from
+
+    name = args.name
     # Check the block the same way a saved profile is checked, before printing or saving.
     data = tomllib.loads(toml)
     profile = _profile_from(name, data["profiles"][name])
@@ -352,8 +407,8 @@ class _Commands:
 
     @staticmethod
     def profile(args: argparse.Namespace) -> int:
-        if args.profile_command != "from-ping":
-            raise WanshapeError(f"unknown profile command {args.profile_command!r}")
+        if args.profile_command == "from-capture":
+            return _profile_from_capture(args)
         return _profile_from_ping(args)
 
     @staticmethod

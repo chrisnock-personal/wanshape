@@ -47,6 +47,7 @@ sudo "$(command -v wanshape)" apply-vm freepbx --profile lossy-sip       # a lib
 wanshape status                                                  # what's shaped, read from the kernel
 wanshape clear my-container                                      # and clear-host / clear-vm
 ping -c 60 192.0.2.10 > ping.txt && wanshape profile from-ping ping.txt --name lab   # build a profile from ping (read only)
+wanshape profile from-capture call.pcapng --name site --direction up --delay 40ms          # from RTP in a capture
 ```
 
 Every command takes several targets (`wanshape apply web api worker --profile 3g`, or `web,api,worker`). wanshape plans them all before changing anything, so an unknown name, a stopped container or a clash stops the command with nothing changed; if one apply then fails, the others are undone (`--keep-going` keeps them). Containers in the list that share a network namespace are shaped once. `--duration 10m` clears the shaping on its own.
