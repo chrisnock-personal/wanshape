@@ -251,11 +251,15 @@ def _parser() -> argparse.ArgumentParser:
     play.add_argument("--dry-run", action="store_true",
                       help="check the file and print the timeline; change nothing")
 
-    view = sub.add_parser("view", help="write a read-only HTML page of a scenario file (view only)",
+    view = sub.add_parser("view", help="write an HTML page of a scenario file (see --edit)",
                           description="Writes one self-contained HTML file: the timeline, "
-                          "the steps and the checks. It does not edit anything and does not serve "
-                          "anything; edit the TOML file to change the scenario.")
-    view.add_argument("scenario", help="scenario TOML file")
+                          "the steps and the checks. Without --edit the page is read-only. "
+                          "With --edit the page can change the steps and save a TOML file that "
+                          "`wanshape play` accepts; the scenario file is optional then (a blank "
+                          "page is written). Nothing is served and no network is used.")
+    view.add_argument("scenario", nargs="?", help="scenario TOML file (optional with --edit)")
+    view.add_argument("--edit", action="store_true",
+                      help="write an editable page instead of a read-only one")
     view.add_argument("-o", "--out", required=True, metavar="FILE", help="HTML file to write")
 
     clear = sub.add_parser("clear", help="remove wanshape's qdiscs")
@@ -498,12 +502,20 @@ class _Commands:
 
     @staticmethod
     def view(args: argparse.Namespace) -> int:
-        from . import scenario_view
+        from . import scenario_editor, scenario_view
 
-        sc = scenario.load(args.scenario)
         profiles = load_profiles()
-        errors, notes = scenario.problems(sc, profiles)
-        page = scenario_view.render(sc, profiles, errors, notes)
+        if args.edit:
+            sc = scenario.load(args.scenario) if args.scenario else None
+            page = scenario_editor.render(sc, profiles)
+        else:
+            if not args.scenario:
+                print("wanshape view: give a scenario file, or use --edit for a blank page",
+                      file=sys.stderr)
+                return EXIT_ERROR
+            sc = scenario.load(args.scenario)
+            errors, notes = scenario.problems(sc, profiles)
+            page = scenario_view.render(sc, profiles, errors, notes)
         Path(args.out).write_text(page, encoding="utf-8")
         print(f"wrote {args.out}")
         return 0

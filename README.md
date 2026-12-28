@@ -71,11 +71,13 @@ duration = "30s"
 profile = "bad-wifi"
 ```
 
-## Scenario page (view only)
+## Scenario page
 
 `wanshape view scenario.toml -o scenario.html` writes one static HTML file: the timeline, the steps, and the checks in words (overlaps refused, gaps with no shaping, unknown profiles). It works at desktop and phone widths and needs no scripts.
 
-It is view only. wanshape does not serve it, and the page has no editing. To change the scenario, edit the scenario file and run `wanshape view` again.
+`wanshape view --edit -o editor.html` writes an editable page. Open it in a browser (no server, no network): change the steps, pick a profile (built-in or your own), open a scenario file, and save it as a TOML file that `wanshape play` accepts. The same checks run live while you edit, and saving is refused while there are errors. The scenario file is optional with `--edit`; without one you start from a blank page. Times must be whole seconds in the editor.
+
+The read-only page has no editing, and wanshape does not serve either page.
 
 ## Documentation
 
