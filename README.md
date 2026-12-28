@@ -45,6 +45,7 @@ wanshape apply my-container --profile 3g                         # a container w
 sudo "$(command -v wanshape)" apply-host callraven --profile lossy-sip   # a host-network container's ports
 sudo "$(command -v wanshape)" apply-vm freepbx --profile lossy-sip       # a libvirt VM
 wanshape play scenario.toml my-container --dry-run               # a timeline of profiles; drop --dry-run to run it
+wanshape run my-container --profile 3g -- pytest tests/    # apply, run the command as you, always clear; exits with its status
 wanshape echo                                                    # on the far side: reflect UDP probes
 wanshape measure 192.0.2.20:9999 3g                             # compare the measured path with a profile
 wanshape status                                                  # what's shaped, read from the kernel
