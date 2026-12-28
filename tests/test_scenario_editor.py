@@ -33,7 +33,8 @@ class EditorPage(unittest.TestCase):
             path.write_text(HOSTILE, encoding="utf-8")
             page = scenario_editor.render(scenario.load(path), PROFILES)
         self.assertNotIn("</script><img", page)
-        match = re.search(r'<script type="application/json" id="wanshape-data">(.*?)</script>', page, re.S)
+        match = re.search(
+            r'<script type="application/json" id="wanshape-data">(.*?)</script>', page, re.S)
         self.assertIsNotNone(match)
         data = json.loads(match.group(1))
         self.assertEqual(data["name"], "</script><img src=x onerror=alert(1)>")

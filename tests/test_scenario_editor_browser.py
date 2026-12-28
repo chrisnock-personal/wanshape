@@ -10,6 +10,7 @@ import sys
 import tempfile
 import tomllib
 import unittest
+import uuid
 from pathlib import Path
 
 try:
@@ -26,6 +27,29 @@ PROFILES = {
     "good": Profile(name="good", up=Direction(delay="40ms"), down=Direction(delay="40ms")),
     "outage": Profile(name="outage", up=Direction(loss="100%")),
 }
+# Four profiles, sorted: good, jitter, office, outage. The two used first and last must still get
+# different colours (a colour taken from the position in the full list would repeat them).
+FOUR_PROFILES = {
+    "good": Profile(name="good", up=Direction(delay="40ms"), down=Direction(delay="40ms")),
+    "jitter": Profile(name="jitter", up=Direction(delay="200ms")),
+    "office": Profile(name="office", up=Direction(delay="20ms"), down=Direction(delay="20ms")),
+    "outage": Profile(name="outage", up=Direction(loss="100%")),
+}
+FOUR_SCENARIO = """
+name = "four profiles"
+[[step]]
+start = "0s"
+duration = "60s"
+profile = "good"
+[[step]]
+start = "60s"
+duration = "10s"
+profile = "outage"
+[[step]]
+start = "80s"
+duration = "10s"
+profile = "office"
+"""
 SCENARIO = """
 name = "call with a gap"
 [[step]]
@@ -62,7 +86,8 @@ def build_page(directory, scenario_text=None, profiles=PROFILES):
         path = Path(directory) / "s.toml"
         path.write_text(scenario_text, encoding="utf-8")
         sc = scenario.load(path)
-    out = Path(directory) / "editor.html"
+    # One file per page: several tests build different pages in the same folder.
+    out = Path(directory) / f"editor-{uuid.uuid4().hex}.html"
     out.write_text(scenario_editor.render(sc, profiles), encoding="utf-8")
     return out
 
@@ -88,7 +113,8 @@ class ScenarioEditorBrowser(unittest.TestCase):
         cls._tmp.cleanup()
 
     def _open(self, width, path=None):
-        page = self.browser.new_page(viewport={"width": width, "height": 900}, accept_downloads=True)
+        viewport = {"width": width, "height": 900}
+        page = self.browser.new_page(viewport=viewport, accept_downloads=True)
         errors, requests = [], []
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.on("request", lambda r: requests.append(r.url))
@@ -114,7 +140,36 @@ class ScenarioEditorBrowser(unittest.TestCase):
                 self.assertEqual(page.locator("#steps .row").count(), 2)
                 self.assertIn("No overlaps and no unknown profiles", self._checks_text(page))
                 self.assertIn("gap from 1 min to 1 min 30 s: no shaping", self._checks_text(page))
-                page.screenshot(path=os.path.join(self._tmp.name, f"editor-{width}.png"), full_page=True)
+                shot = os.path.join(self._tmp.name, f"editor-{width}.png")
+                page.screenshot(path=shot, full_page=True)
+                self._check_common(page, errors, requests)
+                page.close()
+
+    def test_profiles_in_use_get_distinct_colours_and_the_legend_matches(self):
+        page_path = build_page(self._tmp.name, FOUR_SCENARIO, profiles=FOUR_PROFILES)
+        for width in (1100, 390):
+            with self.subTest(width=width):
+                page, errors, requests = self._open(width, page_path)
+                # Each bar's colour and each legend swatch's colour (its ::before), by profile.
+                bars = page.evaluate("""() => {
+                    const out = {};
+                    document.querySelectorAll('#timeline .seg').forEach(s => {
+                        out[s.title.split('. ')[1]] = getComputedStyle(s).backgroundColor;
+                    });
+                    return out;
+                }""")
+                swatches = page.evaluate("""() => {
+                    const out = {};
+                    document.querySelectorAll('#legend .legend').forEach(s => {
+                        out[s.textContent] = getComputedStyle(s, '::before').backgroundColor;
+                    });
+                    return out;
+                }""")
+                self.assertEqual(set(bars), {"good", "outage", "office"})
+                self.assertEqual(set(swatches), {"good", "outage", "office"})
+                for name in bars:
+                    self.assertEqual(bars[name], swatches[name], f"legend swatch for {name}")
+                self.assertEqual(len(set(bars.values())), 3, "profiles in use share a colour")
                 self._check_common(page, errors, requests)
                 page.close()
 
@@ -180,12 +235,30 @@ class ScenarioEditorBrowser(unittest.TestCase):
                 self.assertEqual([s["profile"] for s in data["step"]], ["office", "4g"])
                 self.assertEqual(scenario.load(saved).name, 'Commute: "A" \\ B')
                 env = dict(os.environ, PYTHONPATH=str(ROOT / "src"))
-                result = subprocess.run(
-                    [sys.executable, str(ROOT / "bin" / "wanshape"), "play", str(saved), "my-container", "--dry-run"],
-                    capture_output=True, text=True, env=env, timeout=60)
+                cmd = [sys.executable, str(ROOT / "bin" / "wanshape"), "play", str(saved),
+                       "my-container", "--dry-run"]
+                result = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=60)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self._check_common(page, errors, requests)
                 page.close()
+
+    def test_empty_name_is_left_out_of_the_saved_file(self):
+        built_in_page = build_page(self._tmp.name, SAVE_SCENARIO, profiles=load_profiles())
+        page, errors, requests = self._open(1100, built_in_page)
+        page.get_by_label("Scenario name").fill("   ")
+        with page.expect_download() as info:
+            page.click("#save")
+        saved = Path(self._tmp.name) / "no-name.toml"
+        info.value.save_as(str(saved))
+        data = tomllib.loads(saved.read_text(encoding="utf-8"))
+        self.assertNotIn("name", data)
+        env = dict(os.environ, PYTHONPATH=str(ROOT / "src"))
+        cmd = [sys.executable, str(ROOT / "bin" / "wanshape"), "play", str(saved),
+               "my-container", "--dry-run"]
+        result = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self._check_common(page, errors, requests)
+        page.close()
 
 
 if __name__ == "__main__":

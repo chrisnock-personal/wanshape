@@ -1,6 +1,6 @@
 """An editable scenario page (#58): one self-contained HTML file, no server, no network loads.
 
-`wanshape view FILE --edit -o page.html` writes it. The page edits the steps, chooses profiles (the
+`wanshape view --edit -o page.html` writes it. The page edits the steps, chooses profiles (the
 built-in ones and the user's own), opens a scenario TOML file and saves it back as TOML that
 `wanshape play` accepts. The checks (overlaps, gaps, unknown profiles, times) run live in the page
 and mirror `scenario.problems`; a saved file is checked again by `play`.
@@ -11,12 +11,15 @@ from __future__ import annotations
 
 import json
 
-from . import scenario as sc_mod
 from . import scenario_view
 
 _EXTRA_CSS = """
-.seg.p0{background:#8be0b4}.seg.p1{background:#F5D08A}.seg.p2{background:#F5A3A8}
-.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin-bottom:12px}
+.c0{--c:#8be0b4}.c1{--c:#F5D08A}.c2{--c:#F5A3A8}.c3{--c:#9CC8F5}.c4{--c:#C8A6F0}.c5{--c:#F0B6D8}
+.seg{background:var(--c)}
+.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;
+justify-content:space-between;margin-bottom:12px}
+.legend::before{content:"";display:inline-block;width:10px;height:10px;border-radius:2px;
+margin-right:5px;background:var(--c);vertical-align:middle}
 button{font:inherit;font-weight:600;border-radius:8px;border:1px solid var(--border);
 background:var(--surface2);color:var(--text);padding:9px 14px;cursor:pointer}
 button.primary{background:var(--accent);border-color:var(--accent);color:#0C1424}
@@ -31,9 +34,9 @@ border-radius:8px;color:var(--text);padding:8px 10px;font:inherit;min-height:40p
 .tag{font-size:12px;color:var(--muted)}
 .hint{font-size:12px;color:var(--muted);margin-top:3px;min-height:1em}
 .err{font-size:12px;color:var(--bad);margin-top:3px}
+.wide-line{grid-column:1/-1}
 code{background:var(--bg);border-radius:6px;padding:3px 7px;overflow-wrap:anywhere}
 .name{min-width:0;flex:1 1 220px}
-.wide-line{grid-column:1/-1}
 .file{position:relative;overflow:hidden}
 .file input{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%;height:100%}
 @media(max-width:699px){.row{grid-template-columns:1fr 1fr}.n{grid-column:1/-1;padding:0}
@@ -45,6 +48,7 @@ _SCRIPT = r"""
 "use strict";
 var DATA = JSON.parse(document.getElementById("wanshape-data").textContent);
 var PROFILES = DATA.profiles;
+var PALETTE = 6;
 var UNITS = {s: 1, m: 60, h: 3600};
 var TIME = /^(\d+(?:\.\d+)?)(s|m|h)?$/;
 var state = {name: DATA.name, steps: DATA.steps.slice()};
@@ -94,27 +98,40 @@ function compute() {
       st.error.profile = "unknown profile " + quoted(st.profile);
       errors.push("step " + n + ": unknown profile " + quoted(st.profile));
     }
-    if (ok) valid.push({number: n, start: start.value, end: start.value + dur.value, profile: st.profile});
+    if (ok) {
+      valid.push({number: n, start: start.value, end: start.value + dur.value,
+        profile: st.profile});
+    }
     total = Math.max(total, ok ? start.value + dur.value : 0);
   });
-  var ordered = valid.slice().sort(function (a, b) { return a.start - b.start || a.number - b.number; });
+  var ordered = valid.slice().sort(function (a, b) {
+    return a.start - b.start || a.number - b.number;
+  });
+  // Colours go by first use along the timeline, so the profiles in use get different colours.
+  var colour = new Map();
+  ordered.forEach(function (cur) {
+    if (!colour.has(cur.profile)) colour.set(cur.profile, colour.size % PALETTE);
+  });
   ordered.forEach(function (cur, i) {
     if (i > 0) {
       var prev = ordered[i - 1];
       if (cur.start < prev.end) {
-        errors.push("step " + cur.number + " starts at " + fmt(cur.start) + ", before step " + prev.number +
-          " ends at " + fmt(prev.end) + ": the steps overlap");
+        errors.push("step " + cur.number + " starts at " + fmt(cur.start) +
+          ", before step " + prev.number + " ends at " + fmt(prev.end) + ": the steps overlap");
       } else if (cur.start > prev.end) {
         notes.push({gap: true, from: prev.end, to: cur.start,
           text: "gap from " + fmt(prev.end) + " to " + fmt(cur.start) + ": no shaping"});
       }
     }
   });
-  return {errors: errors, notes: notes, valid: valid, ordered: ordered, total: total};
+  return {errors: errors, notes: notes, valid: valid, ordered: ordered, total: total,
+    colour: colour};
 }
 
 function tomlString(text) {
-  var map = {"\\": "\\\\", "\"": "\\\"", "\n": "\\n", "\r": "\\r", "\t": "\\t", "\b": "\\b", "\f": "\\f"};
+  var map = {
+    "\\": "\\\\", "\"": "\\\"", "\n": "\\n", "\r": "\\r", "\t": "\\t", "\b": "\\b", "\f": "\\f"
+  };
   return "\"" + text.replace(/[\\"\u0000-\u001f\u007f]/g, function (c) {
     if (map[c]) return map[c];
     return "\\u" + ("0000" + c.charCodeAt(0).toString(16)).slice(-4);
@@ -122,14 +139,16 @@ function tomlString(text) {
 }
 
 function toToml() {
-  var out = ["name = " + tomlString(state.name || "")];
+  var out = [];
+  // An empty name is left out, so play falls back to the file name as it does for any file.
+  if (state.name && state.name.trim()) out.push("name = " + tomlString(state.name));
   state.steps.forEach(function (st) {
     out.push("", "[[step]]",
       "start = " + tomlString(String(st.start).trim()),
       "duration = " + tomlString(String(st.duration).trim()),
       "profile = " + tomlString(st.profile));
   });
-  return out.join("\n") + "\n";
+  return out.join("\n").replace(/^\n/, "") + "\n";
 }
 
 // A reader for the scenario file format: [[step]] tables with start, duration and profile, and
@@ -201,7 +220,9 @@ function parseScenario(text) {
     var s = stripComment(lines[i]).trim();
     if (!s) continue;
     if (s === "[[step]]") { cur = {line: i}; steps.push(cur); continue; }
-    if (s[0] === "[") throw new Error("line " + (i + 1) + ": only [[step]] tables are supported by the editor");
+    if (s[0] === "[") {
+      throw new Error("line " + (i + 1) + ": only [[step]] tables are supported by the editor");
+    }
     var m = /^([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*(.+)$/.exec(s);
     if (!m) throw new Error("line " + (i + 1) + ": not a key = value line");
     var key = m[1], value = parseValue(m[2], i);
@@ -223,7 +244,9 @@ function parseScenario(text) {
       ["start", "duration", "profile"].forEach(function (key) {
         if (st[key] === undefined) throw new Error("step " + (k + 1) + ": missing " + key);
       });
-      if (typeof st.profile !== "string" || !st.profile) throw new Error("step " + (k + 1) + ": profile must be a profile name");
+      if (typeof st.profile !== "string" || !st.profile) {
+        throw new Error("step " + (k + 1) + ": profile must be a profile name");
+      }
       return {
         start: timeText(st.start, "step " + (k + 1) + " start"),
         duration: timeText(st.duration, "step " + (k + 1) + " duration"),
@@ -242,7 +265,7 @@ function setMessage(kind, parts) {
   });
 }
 
-function profileName(i) { return "p" + (i % 3); }
+function colourClass(c, profile) { return "c" + c.colour.get(profile); }
 
 function refresh() {
   var c = compute();
@@ -257,7 +280,7 @@ function refresh() {
       g.style.width = ((cur.start - cursor) / total * 100) + "%";
       tl.appendChild(g);
     }
-    var seg = el("div", "seg " + profileName(PROFILES.indexOf(cur.profile)), String(cur.number));
+    var seg = el("div", "seg " + colourClass(c, cur.profile), String(cur.number));
     seg.style.left = (cur.start / total * 100) + "%";
     seg.style.width = ((cur.end - cur.start) / total * 100) + "%";
     seg.title = cur.number + ". " + cur.profile;
@@ -271,17 +294,17 @@ function refresh() {
     tl.appendChild(tail);
   }
   $("axis-end").textContent = fmt(Math.round(total));
+  // Legend: the profiles in use, in timeline order, each with the colour its bars use.
   var used = [];
-  c.valid.forEach(function (v) { if (used.indexOf(v.profile) < 0) used.push(v.profile); });
+  c.ordered.forEach(function (v) { if (used.indexOf(v.profile) < 0) used.push(v.profile); });
   var legend = $("legend");
   legend.textContent = "";
   used.forEach(function (p, k) {
-    var idx = PROFILES.indexOf(p);
     if (k) legend.appendChild(document.createTextNode(" \u00b7 "));
-    legend.appendChild(el("span", "", p));
-    legend.lastChild.className = "legend " + profileName(idx < 0 ? 0 : idx);
+    legend.appendChild(el("span", "legend " + colourClass(c, p), p));
   });
-  $("summary").textContent = state.steps.length + " step(s), " + fmt(Math.round(c.total)) + " in all";
+  $("summary").textContent =
+    state.steps.length + " step(s), " + fmt(Math.round(c.total)) + " in all";
   rows.forEach(function (r, i) {
     var st = state.steps[i];
     if (!st) return;
@@ -293,14 +316,18 @@ function refresh() {
       ? "runs " + fmt(s.value) + " to " + fmt(s.value + d.value) + " (" + fmt(d.value) + ")" : "";
     var msgs = [];
     if (st.error) {
-      ["start", "duration", "profile"].forEach(function (k) { if (st.error[k]) msgs.push(st.error[k]); });
+      ["start", "duration", "profile"].forEach(function (k) {
+        if (st.error[k]) msgs.push(st.error[k]);
+      });
     }
     r.err.textContent = msgs.join(" \u00b7 ");
   });
   var parts = c.errors.map(function (e) { return {kind: "bad", text: "Will not run: " + e}; });
   c.notes.forEach(function (g) { parts.push({kind: "warn", text: g.text}); });
   if (!c.errors.length) {
-    parts.unshift({kind: "good", text: c.notes.length ? "No overlaps and no unknown profiles." : "Ready to run. No gaps or overlaps."});
+    var ready = c.notes.length ? "No overlaps and no unknown profiles."
+      : "Ready to run. No gaps or overlaps.";
+    parts.unshift({kind: "good", text: ready});
   }
   setMessage("", parts);
   $("save").disabled = c.errors.length > 0;
@@ -311,8 +338,8 @@ function stepRow(i) {
   var st = state.steps[i];
   var row = el("div", "row");
   row.appendChild(el("span", "n", "Step " + (i + 1)));
-  var mk = function (label, key, cls) {
-    var lab = el("label", cls || "");
+  var mk = function (label, key) {
+    var lab = el("label", "");
     lab.appendChild(document.createTextNode(label));
     var input = el("input", "in");
     input.type = "text";
@@ -376,7 +403,8 @@ function addStep() {
 }
 
 function slug(name) {
-  return (name || "scenario").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "scenario";
+  return (name || "scenario").toLowerCase().replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "") || "scenario";
 }
 
 function save() {
@@ -420,7 +448,9 @@ function openFile(event) {
       setMessage("", [{kind: "bad", text: "Could not open that file: " + e.message}]);
     }
   };
-  reader.onerror = function () { setMessage("", [{kind: "bad", text: "Could not read that file."}]); };
+  reader.onerror = function () {
+    setMessage("", [{kind: "bad", text: "Could not read that file."}]);
+  };
   reader.readAsText(file);
 }
 
@@ -464,9 +494,11 @@ def render(scenario, profiles: dict) -> str:
 <title>{title}</title><style>{scenario_view._CSS}{_EXTRA_CSS}</style>
 <body>
 <div class="bar">
-<div class="name"><label for="name">Scenario name</label><input class="in" id="name" type="text" maxlength="200"></div>
+<div class="name"><label for="name">Scenario name</label>
+<input class="in" id="name" type="text" maxlength="200"></div>
 <div style="display:flex;gap:8px;flex-wrap:wrap">
-<label class="file button-like" style="display:block"><button type="button" tabindex="-1">Open a file</button>
+<label class="file button-like" style="display:block">
+<button type="button" tabindex="-1">Open a file</button>
 <input id="open" type="file" accept=".toml,text/plain" aria-label="Open a scenario file"></label>
 <button type="button" class="primary" id="save">Save scenario file</button>
 </div></div>

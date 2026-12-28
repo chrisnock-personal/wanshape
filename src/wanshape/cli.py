@@ -251,7 +251,7 @@ def _parser() -> argparse.ArgumentParser:
     play.add_argument("--dry-run", action="store_true",
                       help="check the file and print the timeline; change nothing")
 
-    view = sub.add_parser("view", help="write an HTML page of a scenario file (read-only, or --edit)",
+    view = sub.add_parser("view", help="write an HTML page of a scenario file (see --edit)",
                           description="Writes one self-contained HTML file: the timeline, "
                           "the steps and the checks. Without --edit the page is read-only. "
                           "With --edit the page can change the steps and save a TOML file that "
@@ -502,7 +502,7 @@ class _Commands:
 
     @staticmethod
     def view(args: argparse.Namespace) -> int:
-        from . import scenario_view, scenario_editor
+        from . import scenario_editor, scenario_view
 
         profiles = load_profiles()
         if args.edit:
