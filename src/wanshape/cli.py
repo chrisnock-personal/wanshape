@@ -64,6 +64,15 @@ def _parser() -> argparse.ArgumentParser:
     show = sub.add_parser("show", help="expand a profile")
     show.add_argument("profile")
 
+    prof = sub.add_parser("profile", help="build a profile from measurements")
+    prof_sub = prof.add_subparsers(dest="profile_command", required=True)
+    from_ping = prof_sub.add_parser(
+        "from-ping", help="build a profile from a saved ping run (read only)")
+    from_ping.add_argument("file", help="ping output file, or - for stdin")
+    from_ping.add_argument("--name", required=True, help="name for the new profile")
+    from_ping.add_argument("--save", action="store_true",
+                           help="append it to your profiles.toml (never overwrites)")
+
     apply_cmd = sub.add_parser("apply", help="apply a profile to a container")
     apply_cmd.add_argument("container", nargs="+",
                            help="one or more containers (space- or comma-separated)")
@@ -237,6 +246,39 @@ def _add_profile_args(parser: argparse.ArgumentParser) -> None:
                         "(a one-shot systemd timer)")
 
 
+def _profile_from_ping(args: argparse.Namespace) -> int:
+    import tomllib
+
+    from .from_ping import parse, to_profile
+    from .profiles import _config_home, _profile_from
+
+    name = args.name
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", name):
+        raise WanshapeError(f"invalid profile name {name!r}: letters, digits, '_', '-'")
+    text = sys.stdin.read() if args.file == "-" else Path(args.file).read_text()
+    try:
+        stats = parse(text)
+    except ValueError as exc:
+        raise WanshapeError(str(exc)) from exc
+    toml, warnings = to_profile(stats, name)
+    # Check the block the same way a saved profile is checked, before printing or saving.
+    data = tomllib.loads(toml)
+    profile = _profile_from(name, data["profiles"][name])
+    profile.validate()
+    print(toml)
+    for note in warnings:
+        print(f"# note: {note}", file=sys.stderr)
+    if args.save:
+        if name in load_profiles():
+            raise WanshapeError(f"profile {name!r} already exists; choose another --name")
+        path = _config_home() / "wanshape" / "profiles.toml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a") as fh:
+            fh.write("\n" + toml + "\n")
+        print(f"# saved to {path} (nothing was shaped)", file=sys.stderr)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.sudo:
@@ -307,6 +349,12 @@ class _Commands:
             parts = [f"{key}={value}" for key, value in d.__dict__.items() if value is not None]
             print(f"  {direction}: {' '.join(parts)}")
         return 0
+
+    @staticmethod
+    def profile(args: argparse.Namespace) -> int:
+        if args.profile_command != "from-ping":
+            raise WanshapeError(f"unknown profile command {args.profile_command!r}")
+        return _profile_from_ping(args)
 
     @staticmethod
     def apply(args: argparse.Namespace) -> int:
