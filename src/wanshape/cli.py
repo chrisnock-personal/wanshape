@@ -253,8 +253,8 @@ def _profile_from_ping(args: argparse.Namespace) -> int:
     from .profiles import _config_home, _profile_from
 
     name = args.name
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", name):
-        raise WanshapeError(f"invalid profile name {name!r}: letters, digits, '.', '_', '-'")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", name):
+        raise WanshapeError(f"invalid profile name {name!r}: letters, digits, '_', '-'")
     text = sys.stdin.read() if args.file == "-" else Path(args.file).read_text()
     try:
         stats = parse(text)

@@ -1,6 +1,7 @@
 import io
 import os
 import tempfile
+import tomllib
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -8,6 +9,7 @@ from unittest import mock
 
 from wanshape import cli
 from wanshape.from_ping import MIN_SAMPLES, parse, to_profile
+from wanshape.profiles import _profile_from
 
 SAMPLE = """PING 192.0.2.10 (192.0.2.10) 56(84) bytes of data.
 64 bytes from 192.0.2.10: icmp_seq=1 ttl=64 time=20.1 ms
@@ -47,8 +49,6 @@ class ProfileTextTests(unittest.TestCase):
         self.assertTrue(any("halved" in w for w in warnings))
 
     def test_generated_block_loads_as_a_valid_profile(self):
-        import tomllib
-        from wanshape.profiles import _profile_from
         toml, _ = to_profile(parse(SAMPLE), "lab-test")
         profile = _profile_from("lab-test", tomllib.loads(toml)["profiles"]["lab-test"])
         profile.validate()
@@ -66,7 +66,8 @@ class CliTests(unittest.TestCase):
                 mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": tmp}):
             src = Path(tmp) / "ping.txt"
             src.write_text(SAMPLE)
-            code, out, _ = self.run_cli("profile", "from-ping", str(src), "--name", "lab-test")
+            code, out, _ = self.run_cli(
+                "profile", "from-ping", str(src), "--name", "lab-test")
             self.assertEqual(code, 0)
             self.assertIn("[profiles.lab-test]", out)
             self.assertFalse((Path(tmp) / "wanshape" / "profiles.toml").exists())
@@ -76,11 +77,12 @@ class CliTests(unittest.TestCase):
                 mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": tmp}):
             src = Path(tmp) / "ping.txt"
             src.write_text(SAMPLE)
-            code, _, _ = self.run_cli("profile", "from-ping", str(src), "--name", "lab-test", "--save")
+            argv = ("profile", "from-ping", str(src), "--name", "lab-test", "--save")
+            code, _, _ = self.run_cli(*argv)
             self.assertEqual(code, 0)
             saved = (Path(tmp) / "wanshape" / "profiles.toml").read_text()
             self.assertIn("[profiles.lab-test.up]", saved)
-            code, _, err = self.run_cli("profile", "from-ping", str(src), "--name", "lab-test", "--save")
+            code, _, err = self.run_cli(*argv)
             self.assertNotEqual(code, 0)
             self.assertIn("already exists", err)
 
@@ -91,6 +93,16 @@ class CliTests(unittest.TestCase):
             code, _, err = self.run_cli("profile", "from-ping", str(src), "--name", "bad name")
             self.assertNotEqual(code, 0)
             self.assertIn("invalid profile name", err)
+
+    def test_rejects_dotted_name(self):
+        # A dot would write [profiles.a.b], which TOML reads as nested tables.
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "ping.txt"
+            src.write_text(SAMPLE)
+            code, _, err = self.run_cli("profile", "from-ping", str(src), "--name", "lab.one")
+            self.assertNotEqual(code, 0)
+            self.assertIn("invalid profile name", err)
+            self.assertNotIn("Traceback", err)
 
 
 if __name__ == "__main__":
