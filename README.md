@@ -44,6 +44,9 @@ wanshape apply my-container --profile 3g --dry-run               # print the pla
 wanshape apply my-container --profile 3g                         # a container with its own network
 sudo "$(command -v wanshape)" apply-host callraven --profile lossy-sip   # a host-network container's ports
 sudo "$(command -v wanshape)" apply-vm freepbx --profile lossy-sip       # a libvirt VM
+wanshape play scenario.toml my-container --dry-run               # a timeline of profiles; drop --dry-run to run it
+wanshape echo                                                    # on the far side: reflect UDP probes
+wanshape measure 192.0.2.20:9999 3g                             # compare the measured path with a profile
 wanshape status                                                  # what's shaped, read from the kernel
 wanshape clear my-container                                      # and clear-host / clear-vm
 ping -c 60 192.0.2.10 > ping.txt && wanshape profile from-ping ping.txt --name lab   # build a profile from ping (read only)
@@ -51,6 +54,20 @@ wanshape profile from-capture call.pcapng --name site --direction up --delay 40m
 ```
 
 Every command takes several targets (`wanshape apply web api worker --profile 3g`, or `web,api,worker`). wanshape plans them all before changing anything, so an unknown name, a stopped container or a clash stops the command with nothing changed; if one apply then fails, the others are undone (`--keep-going` keeps them). Containers in the list that share a network namespace are shaped once. `--duration 10m` clears the shaping on its own.
+
+A scenario file for `play` lists steps that must not overlap; a gap between steps leaves the container unshaped:
+
+```toml
+[[step]]
+start = "0s"
+duration = "2m"
+profile = "good"
+
+[[step]]
+start = "2m"
+duration = "30s"
+profile = "outage"
+```
 
 ## Documentation
 
