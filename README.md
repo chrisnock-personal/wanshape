@@ -61,12 +61,12 @@ A scenario file for `play` lists steps that must not overlap; a gap between step
 [[step]]
 start = "0s"
 duration = "2m"
-profile = "good"
+profile = "office"
 
 [[step]]
 start = "2m"
 duration = "30s"
-profile = "outage"
+profile = "bad-wifi"
 ```
 
 ## Documentation
