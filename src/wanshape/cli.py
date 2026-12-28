@@ -119,6 +119,25 @@ def _parser() -> argparse.ArgumentParser:
     apply_cmd.add_argument("--allow-partial", action="store_true",
                            help="if one direction fails, keep the other instead of rolling back")
 
+    run_p = sub.add_parser(
+        "run",
+        help="apply a profile, run a command, then clear",
+        description="Apply a profile to one container, run CMD as the calling user, then "
+        "clear the shaping, even if CMD fails. Write the command after `--`, e.g. "
+        "wanshape run NAME --profile 3g -- pytest tests/",
+    )
+    run_p.add_argument("container", nargs="+", help="one container")
+    _add_profile_args(run_p)
+    run_p.add_argument("--runtime", choices=("podman", "docker"))
+    run_p.add_argument("--iface", help="override the resolved interface")
+    run_p.add_argument("--persist", action="store_true",
+                       help="not allowed with run; refused with a message")
+    run_p.add_argument("--backend", choices=("auto", "nsenter", "sidecar"), default="auto")
+    run_p.add_argument("--force", action="store_true", help="replace foreign qdisc/filters")
+    run_p.add_argument("--allow-partial", action="store_true",
+                       help="if one direction fails, keep the other instead of rolling back")
+    run_p.set_defaults(run_cmd=[])   # no `--` given: the handler says what is missing
+
     host = sub.add_parser(
         "apply-host",
         help="shape a host-network container (or any ports) on a host interface; needs root",
@@ -374,7 +393,6 @@ def _split_run(argv: list[str]) -> tuple[list[str], list[str]] | None:
     words = [j for j, token in enumerate(head) if not token.startswith("-")]
     if not words or head[words[0]] != "run":
         return None
-    head[words[0]] = "apply"
     return head, list(argv[i + 1:])
 
 

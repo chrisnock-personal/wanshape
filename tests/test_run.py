@@ -136,11 +136,44 @@ class ExecCommandTests(unittest.TestCase):
         self.assertEqual(signal.getsignal(signal.SIGTERM), before)
 
 
+class RunParserTests(unittest.TestCase):
+    """`run` is a real subcommand: it is in --help, has its own -h, and refuses a missing `--`."""
+
+    def test_help_lists_run(self):
+        out = io.StringIO()
+        with mock.patch("sys.stdout", out), self.assertRaises(SystemExit) as stop:
+            cli.main(["--help"])
+        self.assertEqual(stop.exception.code, 0)
+        self.assertRegex(out.getvalue(), r"\n\s+run\s+apply a profile, run a command, then clear")
+
+    def test_run_help_shows_its_options_and_the_separator(self):
+        out = io.StringIO()
+        with mock.patch("sys.stdout", out), self.assertRaises(SystemExit) as stop:
+            cli.main(["run", "-h"])
+        self.assertEqual(stop.exception.code, 0)
+        text = out.getvalue()
+        self.assertIn("--profile", text)
+        self.assertIn("--backend", text)
+        self.assertIn("-- pytest", text)
+
+    def test_missing_separator_is_refused_before_any_change(self):
+        err = io.StringIO()
+        with mock.patch.object(cli, "load_profiles", lambda: {"3g": object()}), \
+                mock.patch.object(cli._Commands, "apply",
+                                  side_effect=AssertionError("must not apply")), \
+                mock.patch.object(cli._Commands, "clear",
+                                  side_effect=AssertionError("must not clear")), \
+                mock.patch("sys.stderr", err):
+            status = cli.main(["run", "web", "--profile", "3g"])
+        self.assertNotEqual(status, 0)
+        self.assertIn("give the command after `--`", err.getvalue())
+
+
 class SplitRunTests(unittest.TestCase):
     def test_splits_options_from_the_command(self):
         head, command = cli._split_run(
             ["--sudo", "run", "c", "--profile", "3g", "--", "pytest", "-q"])
-        self.assertEqual(head, ["--sudo", "apply", "c", "--profile", "3g"])
+        self.assertEqual(head, ["--sudo", "run", "c", "--profile", "3g"])
         self.assertEqual(command, ["pytest", "-q"])
 
     def test_other_commands_are_not_split(self):
