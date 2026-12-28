@@ -34,12 +34,12 @@ profile = "outage"
 """
 
 
-def build_page(directory):
+def build_page(directory, text=SCENARIO, name="page.html"):
     path = Path(directory) / "s.toml"
-    path.write_text(SCENARIO, encoding="utf-8")
+    path.write_text(text, encoding="utf-8")
     sc = scenario.load(path)
     errors, notes = scenario.problems(sc, PROFILES)
-    out = Path(directory) / "page.html"
+    out = Path(directory) / name
     out.write_text(scenario_view.render(sc, PROFILES, errors, notes), encoding="utf-8")
     return out
 
@@ -104,6 +104,39 @@ class ScenarioPageBrowser(unittest.TestCase):
             page.screenshot(path=self._shot("view-390.png"), full_page=True)
         finally:
             page.close()
+
+
+    def test_phone_360_shows_rows_and_fits(self):
+        page, errors = self._open(360)
+        try:
+            self._check_common(page, errors, 360)
+            self.assertFalse(page.locator(".tbl").is_visible())
+            self.assertTrue(page.locator(".phone-rows").is_visible())
+        finally:
+            page.close()
+
+    def test_problem_page_shows_the_error_and_fits_each_width(self):
+        # A step with an unknown profile: the page shows "Will not run" and must still fit.
+        bad = SCENARIO.replace('profile = "outage"', 'profile = "missing"')
+        bad_page = build_page(self._tmp.name, text=bad, name="problem.html").as_uri()
+        for width in (360, 390, 1280):
+            with self.subTest(width=width):
+                page = self.browser.new_page(viewport={"width": width, "height": 900})
+                errors = []
+                page.on("pageerror", lambda e, errs=errors: errs.append(str(e)))
+                try:
+                    page.goto(bad_page)
+                    self.assertEqual(errors, [], f"page errors at {width}px")
+                    self.assertTrue(page.locator(".msg.bad").first.is_visible())
+                    self.assertIn("Will not run", page.inner_text("body"))
+                    self.assertIn("Read-only view", page.inner_text("body"))
+                    self.assertLessEqual(
+                        page.evaluate("document.documentElement.scrollWidth"),
+                        page.evaluate("document.documentElement.clientWidth"),
+                        f"sideways scroll at {width}px",
+                    )
+                finally:
+                    page.close()
 
 
 if __name__ == "__main__":
