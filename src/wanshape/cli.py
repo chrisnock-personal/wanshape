@@ -252,9 +252,9 @@ def _parser() -> argparse.ArgumentParser:
                       help="check the file and print the timeline; change nothing")
 
     view = sub.add_parser("view", help="write a read-only HTML page of a scenario file (view only)",
-                          description="Writes one self-contained HTML file: the timeline, the steps and the "
-                          "checks. It does not edit anything and does not serve anything; edit the TOML file "
-                          "to change the scenario.")
+                          description="Writes one self-contained HTML file: the timeline, "
+                          "the steps and the checks. It does not edit anything and does not serve "
+                          "anything; edit the TOML file to change the scenario.")
     view.add_argument("scenario", help="scenario TOML file")
     view.add_argument("-o", "--out", required=True, metavar="FILE", help="HTML file to write")
 

@@ -1,6 +1,7 @@
 """Real-browser check of the scenario page (#58) at desktop and phone widths.
 
-Needs Playwright with a Chromium build. Fails, not skips, when the browser is missing.
+Needs Playwright with a Chromium build. The unit job has no Playwright, so this module skips
+there; the browser CI job installs it and runs this file, where a missing browser fails.
 Set CHROMIUM to a chromium binary to use one that is already installed.
 """
 import os
@@ -8,7 +9,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from playwright.sync_api import sync_playwright
+try:
+    from playwright.sync_api import sync_playwright
+except ImportError:  # the unit job runs without Playwright
+    sync_playwright = None
 
 from wanshape import scenario, scenario_view
 from wanshape.profiles import Direction, Profile
@@ -40,6 +44,7 @@ def build_page(directory):
     return out
 
 
+@unittest.skipIf(sync_playwright is None, "playwright is not installed")
 class ScenarioPageBrowser(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -56,6 +61,9 @@ class ScenarioPageBrowser(unittest.TestCase):
         cls.browser.close()
         cls._pw.stop()
         cls._tmp.cleanup()
+
+    def _shot(self, name):
+        return os.path.join(os.environ.get("SHOTS_DIR", self._tmp.name), name)
 
     def _open(self, width):
         page = self.browser.new_page(viewport={"width": width, "height": 900})
@@ -83,7 +91,7 @@ class ScenarioPageBrowser(unittest.TestCase):
             self._check_common(page, errors, 1280)
             self.assertTrue(page.locator(".tbl").is_visible())
             self.assertFalse(page.locator(".phone-rows").is_visible())
-            page.screenshot(path=os.environ.get("SHOTS_DIR", self._tmp.name) + "/view-1280.png", full_page=True)
+            page.screenshot(path=self._shot("view-1280.png"), full_page=True)
         finally:
             page.close()
 
@@ -93,7 +101,7 @@ class ScenarioPageBrowser(unittest.TestCase):
             self._check_common(page, errors, 390)
             self.assertFalse(page.locator(".tbl").is_visible())
             self.assertTrue(page.locator(".phone-rows").is_visible())
-            page.screenshot(path=os.environ.get("SHOTS_DIR", self._tmp.name) + "/view-390.png", full_page=True)
+            page.screenshot(path=self._shot("view-390.png"), full_page=True)
         finally:
             page.close()
 

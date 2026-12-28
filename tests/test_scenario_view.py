@@ -50,7 +50,8 @@ class ScenarioPage(unittest.TestCase):
         self.assertIn("Will not run: step 2 starts at 30 s, before step 1 ends at 1 min", page)
 
     def test_unknown_profile_is_shown(self):
-        page = page_for(SCENARIO.replace('profile = "outage"', 'profile = "nope"'), profiles={"good": GOOD})
+        page = page_for(SCENARIO.replace('profile = "outage"', 'profile = "nope"'),
+                        profiles={"good": GOOD})
         self.assertIn("unknown profile &#x27;nope&#x27;", page)
         self.assertIn("profile not found", page)
 
