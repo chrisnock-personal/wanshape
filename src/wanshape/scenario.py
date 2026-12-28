@@ -19,7 +19,9 @@ Steps may not overlap. A gap between steps leaves the container unshaped for tha
 
 from __future__ import annotations
 
+import contextlib
 import re
+import signal
 import time
 import tomllib
 from dataclasses import dataclass
@@ -119,7 +121,7 @@ def problems(scenario: Scenario, profiles: dict) -> tuple[list[str], list[str]]:
         if step.profile not in profiles:
             errors.append(f"step {step.number}: unknown profile {step.profile!r}")
     ordered = sorted(scenario.steps, key=lambda s: (s.start, s.number))
-    for prev, cur in zip(ordered, ordered[1:]):
+    for prev, cur in zip(ordered, ordered[1:], strict=False):
         if cur.start < prev.end:
             errors.append(f"step {cur.number} starts at {_fmt(cur.start)}, before step "
                           f"{prev.number} ends at {_fmt(prev.end)}: the steps overlap")
@@ -137,38 +139,64 @@ def plan_lines(scenario: Scenario) -> list[str]:
     return lines
 
 
-def run(scenario: Scenario, apply: Callable[[str], None], clear: Callable[[], None],
+@contextlib.contextmanager
+def _term_as_interrupt():
+    """SIGTERM (a `kill`, a stopping service, a CI job) ends the run like Ctrl+C: it clears."""
+    def stop(_signum, _frame):
+        raise KeyboardInterrupt
+
+    try:
+        previous = signal.signal(signal.SIGTERM, stop)
+    except ValueError:                        # not the main thread: nothing to hook
+        yield
+        return
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def run(scenario: Scenario, apply: Callable[[str, int], None], clear: Callable[[], None],
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
         log: Callable[[str], None] = print) -> int:
-    """Walk the steps in order. The container is always cleared at the end, or on any error.
+    """Walk the steps in order. `apply(profile, seconds)` is given each step's length, so the
+    container also has a safety timer that clears it if this process is killed hard.
 
-    Returns 0 when every step ran, 1 when a step failed (the rest are skipped).
+    Only what this run applied is cleared: a container shaped before the run is left alone.
+    Returns 0 when every step ran, 1 when a step failed (the rest are skipped), 130 on Ctrl+C
+    or SIGTERM.
     """
     base = clock()
     ordered = sorted(scenario.steps, key=lambda s: (s.start, s.number))
     status = 0
+    shaped = False
     try:
-        for step in ordered:
-            wait = base + step.start - clock()
-            if wait > 0:
-                sleep(wait)
-            log(f"step {step.number}: {_fmt(step.start)}: {step.profile} for {_fmt(step.duration)}")
-            try:
-                apply(step.profile)
-            except Exception as exc:          # a failed step stops the run; the finally clears
-                log(f"step {step.number} failed: {exc}")
-                return 1
-            sleep(max(0.0, base + step.end - clock()))
-            if step is not ordered[-1]:
-                nxt = ordered[ordered.index(step) + 1]
-                if nxt.start > step.end:
-                    clear()
-                    log(f"step {step.number} ended: unshaped until step {nxt.number}")
+        with _term_as_interrupt():
+            for step in ordered:
+                wait = base + step.start - clock()
+                if wait > 0:
+                    sleep(wait)
+                log(f"step {step.number}: {_fmt(step.start)}: {step.profile} "
+                    f"for {_fmt(step.duration)}")
+                try:
+                    apply(step.profile, step.duration)
+                except Exception as exc:      # a failed step stops the run; nothing of it is left
+                    log(f"step {step.number} failed: {exc}")
+                    return 1
+                shaped = True
+                sleep(max(0.0, base + step.end - clock()))
+                if step is not ordered[-1]:
+                    nxt = ordered[ordered.index(step) + 1]
+                    if nxt.start > step.end:
+                        clear()
+                        shaped = False
+                        log(f"step {step.number} ended: unshaped until step {nxt.number}")
     except KeyboardInterrupt:
         log("interrupted")
         status = 130
     finally:
-        clear()
-        log("cleared")
+        if shaped:
+            clear()
+            log("cleared")
     return status

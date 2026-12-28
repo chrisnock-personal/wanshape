@@ -468,8 +468,10 @@ class _Commands:
         if args.iface:
             shared += ["--iface", args.iface]
 
-        def apply_step(profile_name: str) -> None:
-            ns = _parser().parse_args(["apply", args.container, "--profile", profile_name, *shared])
+        def apply_step(profile_name: str, seconds: int) -> None:
+            # --duration gives the step a systemd safety timer, so a hard kill still clears it.
+            ns = _parser().parse_args(["apply", args.container, "--profile", profile_name,
+                                       "--duration", f"{seconds}s", *shared])
             if _Commands.apply(ns) != 0:
                 raise WanshapeError(f"could not apply {profile_name}")
 
