@@ -33,6 +33,18 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: PYTHONPATH=src python -m unittest discover -s tests -v
 
+  # Real-browser checks. The unit job has no Playwright, so its browser tests skip there.
+  browser:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: pip install playwright
+      - run: python -m playwright install --with-deps chromium
+      - run: PYTHONPATH=src python -m unittest tests.test_scenario_view_browser -v
+
   # The integration tests need the kernel's netem/IFB/flower modules and
   # unprivileged user namespaces, which Ubuntu 24.04 restricts through AppArmor.
   host-mode:

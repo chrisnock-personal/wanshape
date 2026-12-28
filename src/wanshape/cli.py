@@ -251,6 +251,13 @@ def _parser() -> argparse.ArgumentParser:
     play.add_argument("--dry-run", action="store_true",
                       help="check the file and print the timeline; change nothing")
 
+    view = sub.add_parser("view", help="write a read-only HTML page of a scenario file (view only)",
+                          description="Writes one self-contained HTML file: the timeline, "
+                          "the steps and the checks. It does not edit anything and does not serve "
+                          "anything; edit the TOML file to change the scenario.")
+    view.add_argument("scenario", help="scenario TOML file")
+    view.add_argument("-o", "--out", required=True, metavar="FILE", help="HTML file to write")
+
     clear = sub.add_parser("clear", help="remove wanshape's qdiscs")
     clear.add_argument("container", nargs="+")
     clear.add_argument("--direction", choices=("egress", "ingress", "both"), default="both")
@@ -490,6 +497,17 @@ class _Commands:
         return 0
 
     @staticmethod
+    def view(args: argparse.Namespace) -> int:
+        from . import scenario_view
+
+        sc = scenario.load(args.scenario)
+        profiles = load_profiles()
+        errors, notes = scenario.problems(sc, profiles)
+        page = scenario_view.render(sc, profiles, errors, notes)
+        Path(args.out).write_text(page, encoding="utf-8")
+        print(f"wrote {args.out}")
+        return 0
+
     def play(args: argparse.Namespace) -> int:
         sc = scenario.load(args.scenario)
         errors, notes = scenario.problems(sc, load_profiles())
