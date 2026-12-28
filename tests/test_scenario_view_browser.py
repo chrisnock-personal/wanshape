@@ -123,7 +123,7 @@ class ScenarioPageBrowser(unittest.TestCase):
             with self.subTest(width=width):
                 page = self.browser.new_page(viewport={"width": width, "height": 900})
                 errors = []
-                page.on("pageerror", lambda e: errors.append(str(e)))
+                page.on("pageerror", lambda e, errs=errors: errs.append(str(e)))
                 try:
                     page.goto(bad_page)
                     self.assertEqual(errors, [], f"page errors at {width}px")
