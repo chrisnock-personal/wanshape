@@ -462,11 +462,13 @@ class _Commands:
             return EXIT_ERROR
         if args.dry_run:
             return 0
-        shared = ["--backend", args.backend]
+        # `clear` takes no --backend, so only the options both commands share go to it.
+        common = []
         if args.runtime:
-            shared += ["--runtime", args.runtime]
+            common += ["--runtime", args.runtime]
         if args.iface:
-            shared += ["--iface", args.iface]
+            common += ["--iface", args.iface]
+        shared = ["--backend", args.backend, *common]
 
         def apply_step(profile_name: str, seconds: int) -> None:
             # --duration gives the step a systemd safety timer, so a hard kill still clears it.
@@ -476,7 +478,7 @@ class _Commands:
                 raise WanshapeError(f"could not apply {profile_name}")
 
         def clear_all() -> None:
-            ns = _parser().parse_args(["clear", args.container, *shared])
+            ns = _parser().parse_args(["clear", args.container, *common])
             _Commands.clear(ns)
 
         status = scenario.run(sc, apply_step, clear_all)
