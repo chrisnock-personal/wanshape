@@ -9,6 +9,7 @@ import os
 import re
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -63,6 +64,21 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("list", help="list available profiles")
     show = sub.add_parser("show", help="expand a profile")
     show.add_argument("profile")
+    measure_cmd = sub.add_parser(
+        "measure",
+        help="probe a UDP echo responder and compare with profiles "
+        "(run `echo` on the far side)")
+    measure_cmd.add_argument("target", metavar="HOST:PORT")
+    measure_cmd.add_argument("profile", nargs="+",
+                             help="profile(s) to compare the measured path with")
+    measure_cmd.add_argument("--count", type=int, default=500,
+                             help="datagrams to send (default 500)")
+    measure_cmd.add_argument("--interval-ms", type=float, default=20.0,
+                             help="gap between datagrams in ms (default 20)")
+    echo_cmd = sub.add_parser(
+        "echo", help="reflect UDP datagrams back, for `measure` on the far side")
+    echo_cmd.add_argument("--bind", default="0.0.0.0")
+    echo_cmd.add_argument("--port", type=int, default=9999)
 
     prof = sub.add_parser("profile", help="build a profile from measurements")
     prof_sub = prof.add_subparsers(dest="profile_command", required=True)
@@ -383,6 +399,40 @@ class _Commands:
         print("root: " + ("yes" if os.geteuid() == 0 else
                           "no (fine for rootless containers; apply-host and apply-vm "
                           "need sudo or --sudo)"))
+        return 0
+
+    @staticmethod
+    def measure(args: argparse.Namespace) -> int:
+        from . import measure as meas
+        host, _, port = args.target.rpartition(":")
+        if not host or not port.isdigit():
+            raise WanshapeError("the target is HOST:PORT, for example 10.0.0.2:9999")
+        if not 1 <= int(port) <= 65535:
+            raise WanshapeError(f"the port must be 1 to 65535, not {port}")
+        if args.count < 1:
+            raise WanshapeError("--count must be at least 1")
+        if not args.interval_ms > 0:
+            raise WanshapeError("--interval-ms must be more than 0")
+        try:
+            socket.getaddrinfo(host, int(port), socket.AF_INET, socket.SOCK_DGRAM)
+        except socket.gaierror as exc:
+            raise WanshapeError(f"cannot resolve {host!r}: {exc.strerror or exc}") from exc
+        profiles = load_profiles()
+        for name in args.profile:
+            if name not in profiles:
+                raise WanshapeError(f"unknown profile {name!r}; try `wanshape list`")
+        result = meas.probe(host, int(port), count=args.count, interval_s=args.interval_ms / 1000)
+        rows = [meas.report(profiles[name], result) for name in args.profile]
+        print(meas.table(rows))
+        return 0
+
+    @staticmethod
+    def echo(args: argparse.Namespace) -> int:
+        from . import measure as meas
+        try:
+            meas.echo(args.bind, args.port)
+        except KeyboardInterrupt:
+            pass
         return 0
 
     @staticmethod
