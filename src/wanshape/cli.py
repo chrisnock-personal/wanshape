@@ -9,6 +9,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -363,8 +364,30 @@ def _emit_profile(args: argparse.Namespace, toml: str, warnings: list[str]) -> i
     return 0
 
 
+def _split_run(argv: list[str]) -> tuple[list[str], list[str]] | None:
+    """For `run ... -- CMD`: the options to parse as `apply`, and CMD. None if not a run."""
+    if "--" not in argv:
+        return None
+    i = argv.index("--")
+    head = list(argv[:i])
+    # The subcommand is the first word that isn't an option (the global --sudo takes no value).
+    words = [j for j, token in enumerate(head) if not token.startswith("-")]
+    if not words or head[words[0]] != "run":
+        return None
+    head[words[0]] = "apply"
+    return head, list(argv[i + 1:])
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = _parser().parse_args(argv)
+    raw = list(sys.argv[1:] if argv is None else argv)
+    split = _split_run(raw)
+    if split:
+        head, command = split
+        args = _parser().parse_args(head)
+        args.command = "run"
+        args.run_cmd = command
+    else:
+        args = _parser().parse_args(raw)
     if args.sudo:
         privilege.check_available()
     privilege.enable(args.sudo)
@@ -481,6 +504,45 @@ class _Commands:
 
         status = scenario.run(sc, apply_step, clear_all)
         return EXIT_ERROR if status == 1 else status
+
+    @staticmethod
+    def run(args: argparse.Namespace) -> int:
+        """Apply a profile, run CMD as the calling user, then clear, whatever happens."""
+        cmd = args.run_cmd
+        names = _names(args.container)
+        if not cmd:
+            raise WanshapeError("give the command after `--`, e.g. "
+                                "wanshape run NAME --profile 3g -- pytest tests/")
+        if len(names) != 1:
+            raise WanshapeError("run takes one container")
+        if getattr(args, "persist", False):
+            raise WanshapeError("--persist doesn't apply to run: the shaping is cleared "
+                                "when the command ends")
+        if not shutil.which(cmd[0]):
+            raise WanshapeError(f"command not found: {cmd[0]}")
+        if args.dry_run:
+            _Commands.apply(args)   # prints the plan; changes nothing
+            print(f"# would run: {shlex.join(cmd)}")
+            return 0
+        if _Commands.apply(args) != 0:
+            return EXIT_ERROR
+        clear_args = ["clear", names[0]]
+        if args.runtime:
+            clear_args += ["--runtime", args.runtime]
+        if args.iface:
+            clear_args += ["--iface", args.iface]
+        clear_ns = _parser().parse_args(clear_args)
+        cleared = False
+        try:
+            code = _exec_command(cmd)
+        finally:
+            try:
+                _Commands.clear(clear_ns)
+                cleared = True
+            except WanshapeError as exc:
+                print(f"wanshape: could not clear {names[0]}: {exc}; "
+                      f"run `wanshape clear {names[0]}`", file=sys.stderr)
+        return code if cleared else EXIT_ERROR
 
     @staticmethod
     def list(_args: argparse.Namespace) -> int:
@@ -612,6 +674,34 @@ class _Commands:
             if only is None and not args.dry_run and persist.forget(target.name):
                 print(f"{target.name}: forgot its saved (--persist) settings")
         return 0
+
+
+def _exec_command(cmd: list[str], popen=subprocess.Popen) -> int:
+    """Run CMD (no shell) and return its exit status; a killed command gives 128 + signal.
+
+    Ctrl-C reaches the command from the terminal; it is also sent here when wanshape
+    gets it alone. SIGTERM to wanshape is passed on. The command runs with no lock held.
+    """
+    proc = popen(cmd)
+    previous = signal.getsignal(signal.SIGTERM)
+
+    def pass_on(signum, _frame):
+        proc.send_signal(signum)
+
+    signal.signal(signal.SIGTERM, pass_on)
+    sent_int = False
+    try:
+        while True:
+            try:
+                rc = proc.wait()
+                break
+            except KeyboardInterrupt:
+                if not sent_int:
+                    proc.send_signal(signal.SIGINT)
+                    sent_int = True
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    return 128 - rc if rc < 0 else rc
 
 
 def _record_persist(targets: list[Target], args: argparse.Namespace, profile: Profile) -> None:
