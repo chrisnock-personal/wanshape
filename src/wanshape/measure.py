@@ -10,16 +10,19 @@ No root is needed. Run `wanshape echo` on the far side, then `wanshape measure H
 
 from __future__ import annotations
 
+import math
 import select
 import socket
 import statistics
 import time
 from dataclasses import dataclass
 
-from .profiles import Direction, Profile, _to_ms
+from .profiles import Profile, _to_ms
 
 DELAY_TOLERANCE_MS = 5.0
-LOSS_TOLERANCE_PCT = 0.0
+# Losses are sampled: a path set to 1 % loss measured over 500 datagrams can read a little higher.
+# The allowed margin is this many standard errors of the sampled loss rate.
+LOSS_MARGIN_SIGMAS = 3.0
 
 
 def _percent(value: str | None) -> float | None:
@@ -129,10 +132,19 @@ def verdict_delay(asked_ms: float, measured_ms: float | None) -> str:
     return f"{abs(off):.0f} ms {'over' if off > 0 else 'under'} the asked delay"
 
 
-def verdict_loss(asked_pct: float | None, measured_pct: float) -> str:
+def loss_margin_pct(asked_pct: float, sent: int) -> float:
+    """Sampling noise allowed on a measured loss, in percentage points, for `sent` datagrams."""
+    p = asked_pct / 100
+    if p <= 0 or p >= 1 or sent <= 0:
+        return 0.0
+    return LOSS_MARGIN_SIGMAS * 100 * math.sqrt(p * (1 - p) / sent)
+
+
+def verdict_loss(asked_pct: float | None, measured_pct: float, sent: int | None = None) -> str:
     if asked_pct is None:
         return f"Loss {measured_pct:g} % (loss model, not compared)"
-    if measured_pct > asked_pct + LOSS_TOLERANCE_PCT:
+    margin = loss_margin_pct(asked_pct, sent) if sent else 0.0
+    if measured_pct > asked_pct + margin:
         return f"Loss {measured_pct:g} % over the {asked_pct:g} % limit"
     return f"Loss {measured_pct:g} % within the {asked_pct:g} % limit"
 
@@ -140,7 +152,8 @@ def verdict_loss(asked_pct: float | None, measured_pct: float) -> str:
 def report(profile: Profile, m: Measured) -> list[str]:
     a = asked(profile)
     loss_ask = "model" if a.loss_pct is None else f"{a.loss_pct:g} %"
-    verdict = "; ".join([verdict_delay(a.delay_ms, m.median_ms), verdict_loss(a.loss_pct, m.loss_pct)])
+    verdict = "; ".join([verdict_delay(a.delay_ms, m.median_ms),
+                         verdict_loss(a.loss_pct, m.loss_pct, m.sent)])
     measured = "no reply" if m.median_ms is None else f"{m.median_ms:g} ms"
     return [profile.name, f"{a.delay_ms:g} ms", loss_ask, measured, f"{m.loss_pct:g} %", verdict]
 
