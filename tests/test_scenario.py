@@ -267,6 +267,33 @@ class PlayTests(ScenarioTestCase):
             self.assertEqual(cli.main(["play", str(path), "web"]), 0)
         self.assertEqual(applied, [("good", "120s"), ("outage", "30s")])
 
+    def test_play_clears_through_the_real_parser_with_backend_given(self):
+        # Regression: play passed --backend to `clear`, which does not take it, so the
+        # clean-up exited with an argument error. Only the parser is real here; the
+        # ip/tc work under `clear` is mocked.
+        path = self.file(GOOD_FILE)
+        profiles = {"good": object(), "outage": object()}
+
+        def fake_run(sc, apply, clear, **_kwargs):
+            apply("good", 120)
+            clear()
+            return 0
+
+        cleared = []
+
+        def fake_clear(ns):
+            cleared.append((ns.container, ns.runtime, ns.iface))
+            return 0
+
+        with mock.patch.object(cli, "load_profiles", lambda: profiles), \
+                mock.patch.object(cli.scenario, "run", side_effect=fake_run), \
+                mock.patch.object(cli._Commands, "apply", side_effect=lambda ns: 0), \
+                mock.patch.object(cli._Commands, "clear", side_effect=fake_clear), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["play", str(path), "web", "--runtime", "podman",
+                                       "--iface", "eth0", "--backend", "nsenter"]), 0)
+        self.assertEqual(cleared, [(["web"], "podman", "eth0")])
+
 
 if __name__ == "__main__":
     unittest.main()
