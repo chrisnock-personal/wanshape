@@ -15,7 +15,7 @@ import time
 from dataclasses import asdict
 from pathlib import Path
 
-from . import __version__, persist, privilege, reapply, timer, vmhook
+from . import __version__, persist, privilege, reapply, scenario, timer, vmhook
 from . import status as status_view
 from .backends import get_backend
 from .errors import NamespaceAccessError, PrerequisiteError, UnsupportedTarget, WanshapeError
@@ -210,6 +210,19 @@ def _parser() -> argparse.ArgumentParser:
     again.add_argument("--connect", "-c", default="qemu:///system", metavar="URI",
                        help="libvirt URI, for VMs (default qemu:///system)")
     again.add_argument("--dry-run", action="store_true", help="print commands only")
+
+    play = sub.add_parser(
+        "play", help="run a scenario file: profiles one after another on a container",
+        description="Apply each step's profile at its start time for its duration, then clear. "
+        "Clears at the end, on a failed step and on Ctrl+C. Runs in the foreground.",
+    )
+    play.add_argument("scenario", help="scenario TOML file (see docs)")
+    play.add_argument("container", help="one container")
+    play.add_argument("--runtime", choices=("podman", "docker"))
+    play.add_argument("--iface", help="override the resolved interface")
+    play.add_argument("--backend", choices=("auto", "nsenter", "sidecar"), default="auto")
+    play.add_argument("--dry-run", action="store_true",
+                      help="check the file and print the timeline; change nothing")
 
     clear = sub.add_parser("clear", help="remove wanshape's qdiscs")
     clear.add_argument("container", nargs="+")
@@ -417,6 +430,38 @@ class _Commands:
         except KeyboardInterrupt:
             pass
         return 0
+
+    @staticmethod
+    def play(args: argparse.Namespace) -> int:
+        sc = scenario.load(args.scenario)
+        errors, notes = scenario.problems(sc, load_profiles())
+        for line in scenario.plan_lines(sc):
+            print(line)
+        for note in notes:
+            print(f"# {note}")
+        if errors:
+            for error in errors:
+                print(f"wanshape: {error}", file=sys.stderr)
+            return EXIT_ERROR
+        if args.dry_run:
+            return 0
+        shared = ["--backend", args.backend]
+        if args.runtime:
+            shared += ["--runtime", args.runtime]
+        if args.iface:
+            shared += ["--iface", args.iface]
+
+        def apply_step(profile_name: str) -> None:
+            ns = _parser().parse_args(["apply", args.container, "--profile", profile_name, *shared])
+            if _Commands.apply(ns) != 0:
+                raise WanshapeError(f"could not apply {profile_name}")
+
+        def clear_all() -> None:
+            ns = _parser().parse_args(["clear", args.container, *shared])
+            _Commands.clear(ns)
+
+        status = scenario.run(sc, apply_step, clear_all)
+        return EXIT_ERROR if status == 1 else status
 
     @staticmethod
     def list(_args: argparse.Namespace) -> int:
