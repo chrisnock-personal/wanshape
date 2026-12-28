@@ -63,6 +63,22 @@ More netem options, as CLI flags (inline settings) or profile fields:
 
 Loss on outgoing traffic behaves like real network loss for both TCP and UDP: measured, TCP retransmitted about as much as with the same loss at the receiver, and UDP lost about the configured share ([measurement](SPIKE-RESULTS.md#loss-on-the-way-out-tcp-and-udp--laptop-2026-11-25)).
 
+## Profiles from measurements
+
+Both commands only read a file and print a profile to review. `--save` appends it to your `profiles.toml` (never overwrites). Nothing is shaped.
+
+`wanshape profile from-ping ping.txt --name site` reads one Linux `ping` run. Ping measures the round trip, so delay and jitter are halved and loss is turned into one-way loss, assuming both directions behave alike.
+
+`wanshape profile from-capture call.pcapng --name site --direction up --delay 40ms` reads RTP from a pcap or pcapng file (encrypted SRTP works too: only the headers are read).
+
+- It shapes only the direction you name; the other is left alone.
+- **Loss** comes from missing sequence numbers. If they go missing two or more at a time on average, the profile keeps that as a burst (`loss_model = "gemodel ..."`).
+- **Jitter** is the spread of arrival time against the RTP timestamps. It includes any jitter the sender already had.
+- **Delay** cannot be seen from a capture at one point, so give it with `--delay` (`0ms` if you only want loss and jitter).
+- A pause of 1 s or more with packets missing may be the capture stopping, so it is counted as loss only with `--count-gaps`.
+- With several streams it takes the longest and lists others; `--ssrc` picks one. `--clock-rate` is for dynamic payload types it cannot work out.
+- Capture at the receiving end: loss after the capture point is not visible.
+
 ## Your own profiles
 
 Your own profiles go in `~/.config/wanshape/profiles.toml` and are added to the built-ins (or override them). Under `sudo`, wanshape reads the invoking user's file. Profile names use letters, digits, `.`, `_` and `-`; quote a name with a dot (`[profiles."lte.v2".up]`), or TOML reads it as nested tables. A profile wanshape can't read is skipped with a warning:
