@@ -22,6 +22,7 @@ import shlex
 import stat
 import sys
 import syslog
+import tempfile
 import xml.etree.ElementTree as ET
 from dataclasses import asdict
 from pathlib import Path
@@ -90,11 +91,18 @@ def _load_for_write() -> dict:
 
 
 def _save(data: dict) -> None:
+    # A unique temp file in the same folder: a fixed name could be pre-created or linked by someone else,
+    # and the write would then land somewhere other than the config (the root-owned /etc folder).
     CONFIG.parent.mkdir(parents=True, exist_ok=True)
-    tmp = CONFIG.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
-    os.chmod(tmp, 0o644)
-    os.replace(tmp, CONFIG)
+    fd, tmp = tempfile.mkstemp(dir=CONFIG.parent, prefix="vms.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(json.dumps(data, indent=2, sort_keys=True) + "\n")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, CONFIG)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
 
 
 def remember(domain: str, profile: Profile, direction: str, mac: str,

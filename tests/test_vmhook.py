@@ -158,6 +158,20 @@ class UnreadableConfigTests(unittest.TestCase):
             self.vmhook.forget("web")
         self.assertEqual(config.read_text(), "{oops")
 
+    def test_save_does_not_follow_a_planted_fixed_temp_name(self):
+        config = self.vmhook.CONFIG
+        config.parent.mkdir(parents=True, exist_ok=True)
+        victim = Path(self.tmp.name) / "victim.txt"
+        victim.write_text("keep me")
+        config.with_suffix(".tmp").symlink_to(victim)  # the name the old save wrote to
+        profile = load_profiles()["lte-congested"]
+        self.vmhook.remember("web", profile, "both", "52:54:00:AA:BB:01")
+        self.assertEqual(victim.read_text(), "keep me")
+        self.assertIn('"web"', config.read_text())
+        self.assertEqual(os.stat(config).st_mode & 0o777, 0o644)
+        # no leftover temp file: only the config, the planted link and the victim file remain
+        self.assertEqual(sorted(p.name for p in config.parent.iterdir()), ["victim.txt", "vms.json", "vms.tmp"])
+
     def test_hook_still_treats_a_corrupt_config_as_no_vm(self):
         config = self.vmhook.CONFIG
         config.parent.mkdir(parents=True, exist_ok=True)
