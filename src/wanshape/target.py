@@ -98,7 +98,7 @@ def resolve(name: str, runtime: str | None = None, iface: str | None = None) -> 
 def _inspect(runtime: str, name: str) -> list[dict] | None:
     try:
         result = subprocess.run(
-            [runtime, "inspect", "--type", "container", name],
+            [runtime, "inspect", "--type", "container", "--", name],
             text=True,
             capture_output=True,
         )
