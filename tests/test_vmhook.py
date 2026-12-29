@@ -170,7 +170,8 @@ class UnreadableConfigTests(unittest.TestCase):
         self.assertIn('"web"', config.read_text())
         self.assertEqual(os.stat(config).st_mode & 0o777, 0o644)
         # no leftover temp file: only the config, the planted link and the victim file remain
-        self.assertEqual(sorted(p.name for p in config.parent.iterdir()), ["victim.txt", "vms.json", "vms.tmp"])
+        left = sorted(p.name for p in config.parent.iterdir())
+        self.assertEqual(left, ["victim.txt", "vms.json", "vms.tmp"])
 
     def test_hook_still_treats_a_corrupt_config_as_no_vm(self):
         config = self.vmhook.CONFIG

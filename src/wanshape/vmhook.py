@@ -91,8 +91,8 @@ def _load_for_write() -> dict:
 
 
 def _save(data: dict) -> None:
-    # A unique temp file in the same folder: a fixed name could be pre-created or linked by someone else,
-    # and the write would then land somewhere other than the config (the root-owned /etc folder).
+    # A unique temp file in the same folder: a fixed name could be pre-created or linked by someone
+    # else, and the write would then land somewhere other than the config (root-owned /etc).
     CONFIG.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=CONFIG.parent, prefix="vms.", suffix=".tmp")
     try:
