@@ -1,6 +1,6 @@
 # Releasing to PyPI
 
-> **Not published yet (2026-11-26).** The package metadata (`pyproject.toml`) and the tag-triggered Release workflow (`.github/workflows/release.yml`) exist, but there are no tags or GitHub releases and `https://pypi.org/pypi/wanshape/json` returns 404. The README still installs from GitHub. Nothing below has been done yet; this is a checklist, not a record of a release.
+Published on [PyPI](https://pypi.org/project/wanshape/) since 0.5.0. The one-time setup below is done; for a new release, bump the version and follow the checklist.
 
 This covers the publishing part of issue #14. The rest of the release process is ordinary Git tagging.
 
